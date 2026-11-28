@@ -1320,6 +1320,11 @@ RUN_CONFIG = ['-C', 'Dolphin.Interface.ConfirmStop=False', '-C', 'Dolphin.Displa
               '-C', 'Dolphin.Interface.PauseOnFocusLost=False']
 if os.environ.get('DOLPHINWORKS_MUTE'):              # (tests: no sound)
     RUN_CONFIG += ['-C', 'Dolphin.DSP.Volume=0']
+# and a game inside the app reads the pads with Background Input on: its window is a child of the
+# app's, which Windows never makes the active window, so Dolphin would think it never had focus and
+# read no input at all. (A -C setting is only for that run, popped out or not: a game run from a
+# browser, or Dolphin opened by itself, keeps the user's own setting.)
+EMBED_CONFIG = ['-C', 'Dolphin.Input.BackgroundInput=True']
 
 
 # --- the HTTP side -------------------------------------------------------------------------------
@@ -1870,7 +1875,8 @@ class Handler(BaseHTTPRequestHandler):
             args = [str(dolphin / 'Dolphin.exe')]
             if profiles:
                 args += ['-u', str(dolphin / ('User-Accurate' if body.get('profile') == 'Accurate' else 'User'))]
-            proc = launch(args + RUN_CONFIG + ['-b', '-e', project['iso']], cwd=dolphin, minimized=bool(body.get('embed')),
+            config = RUN_CONFIG + (EMBED_CONFIG if body.get('embed') else [])
+            proc = launch(args + config + ['-b', '-e', project['iso']], cwd=dolphin, minimized=bool(body.get('embed')),
                           stay=not body.get('embed'))       # (a game inside the app ends with it)
             JOBS.emit('line', text=f'Running {project["title"]} in Dolphin ({body.get("profile", "Fast")})', level='info')
             return self.json({'ok': True, 'pid': proc.pid, 'title': project['title']})
