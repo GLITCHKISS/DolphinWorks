@@ -15,6 +15,7 @@ Only Python's standard library: nothing to install.
 import base64
 import ctypes
 import hashlib
+import io
 import json
 import os
 import queue
@@ -40,6 +41,7 @@ STATE = HERE / '.state.json'                       # the user's choices (not in 
 DOCUMENTS = Path.home() / 'Documents'
 DW_ROOT = Path(r'C:\DolphinWorks')                 # where dolphinworks.bat installs
 NO_WINDOW, LOW_PRIORITY = 0x08000000, 0x4000
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000          # (out of DolphinWorks.exe's job: outlives its window)
 VERSION = '0.3.2 (prototype)'
 BUILD_OUTPUT = re.compile(r'\\(Packaged|Intermediate)\\', re.I)   # a build's copy of the project: never listed
 
@@ -1275,6 +1277,123 @@ def engine_update():
     return True
 
 
+# --- DolphinWorks itself: the newest release, put over this folder (Settings) ------------------------
+
+APP_REPO = 'GLITCHKISS/DolphinWorks'
+APP_ROOT = HERE.parent                                 # the DolphinWorks folder (app/ is in it)
+APP_CACHE = {'latest': None, 'time': 0}
+
+
+def version_numbers(text):
+    """(0, 3, 2) of '0.3.2 (prototype)' or 'v0.3.2'; () if it has none."""
+    m = re.search(r'\d+(?:\.\d+)*', text or '')
+    return tuple(int(x) for x in m.group(0).split('.')) if m else ()
+
+
+def app_latest(fresh=False, wait=False):
+    """DolphinWorks' newest release on GitHub (its tag, name, page, zip): asked once an hour (fresh: now), in the
+    background unless `wait`; None until the answer's in."""
+    def ask():
+        try:
+            with urllib.request.urlopen(f'https://api.github.com/repos/{APP_REPO}/releases/latest', timeout=20) as r:
+                release = json.load(r)
+            asset = next((a for a in release['assets'] if a['name'].endswith('.zip')), None)
+            APP_CACHE['latest'] = {'tag': release['tag_name'], 'name': release['name'], 'url': release['html_url'],
+                                   'zip': asset and asset['browser_download_url'], 'size': asset and asset['size']}
+        except (OSError, ValueError, KeyError):
+            APP_CACHE['time'] = 0                        # (offline: ask again next time)
+    if fresh or time.time() - APP_CACHE['time'] > 3600:
+        APP_CACHE['time'] = time.time()
+        if wait:
+            ask()
+        else:
+            threading.Thread(target=ask, daemon=True).start()
+    return APP_CACHE['latest']
+
+
+def app_update():
+    """The newest DolphinWorks: a git checkout pulls (fast-forward only); otherwise the newest release's files are
+    put over this folder -- only those that changed, a program in use (DolphinWorks.exe) renamed aside first, as
+    Windows lets a running one be renamed but not replaced; the settings (app/.state.json) and anything the release
+    hasn't are kept -- and DolphinWorks starts again (restart_app)."""
+    if (APP_ROOT / '.git').exists():
+        JOBS.emit('progress', step='git pull')
+        if not run_logged(['git', 'pull', '--ff-only'], APP_ROOT, dict(os.environ)):
+            JOBS.emit('line', text="git pull did not fast-forward (local commits, or changes in the way): the lines above "
+                                   "say which.", level='error')
+            return False
+        what = 'the newest commits'
+    else:
+        latest = app_latest(fresh=True, wait=True)
+        if not latest or not latest.get('zip'):
+            JOBS.emit('line', text="Couldn't reach GitHub for the newest release.", level='error')
+            return False
+        JOBS.emit('line', text=f'Downloading DolphinWorks {latest["tag"]} ({latest["size"] / 2**20:.1f} MB)', level='info')
+        data = bytearray()
+        with urllib.request.urlopen(latest['zip'], timeout=60) as r:
+            while block := r.read(1 << 18):
+                data += block
+                JOBS.emit('progress', step=f'downloading {latest["tag"]}', done=len(data) >> 10, total=latest['size'] >> 10)
+        top = 'DolphinWorks/'
+        with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
+            files = [i for i in z.infolist() if not i.is_dir() and i.filename.startswith(top)]
+            if top + 'app/server.py' not in {i.filename for i in files}:
+                JOBS.emit('line', text="That release isn't laid out as DolphinWorks is: nothing changed.", level='error')
+                return False
+            changed = 0
+            for info in files:
+                rel = Path(info.filename[len(top):])
+                if rel.is_absolute() or '..' in rel.parts or rel == Path('app/.state.json'):
+                    continue                             # (nothing outside this folder; the settings are yours)
+                target, content = APP_ROOT / rel, z.read(info)
+                if target.is_file() and target.read_bytes() == content:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_file() and target.suffix.lower() in ('.exe', '.dll'):
+                    aside = target.with_name(target.name + '.old')
+                    try:
+                        aside.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    target.rename(aside)                 # (removed when DolphinWorks next starts)
+                fresh = target.with_name(target.name + '.new')
+                fresh.write_bytes(content)
+                os.replace(fresh, target)
+                changed += 1
+        what = f'{latest["tag"]} ({changed} files changed)'
+    JOBS.emit('line', text=f'DolphinWorks {what}: starting it again.', level='success')
+    threading.Timer(1.5, restart_app).start()            # (the log's lines reach the page first)
+    return True
+
+
+def restart_app():
+    """DolphinWorks started again. In its window (DolphinWorks.exe, which runs this with --no-window): a helper,
+    outside the window's job (which ends everything in it when the window closes), waits for the window to close
+    and opens DolphinWorks.exe again -- the new one, if the update brought one -- and the window is asked to close,
+    as when it's closed by hand (a game playing in it ends cleanly). Otherwise: say to open it again."""
+    exe = HERE / 'DolphinWorks.exe'
+    window = ctypes.windll.user32.FindWindowW('DolphinWorks', None)
+    if '--no-window' not in sys.argv or not exe.exists() or not window:
+        JOBS.emit('line', text='Close DolphinWorks and open it again to finish.', level='warning')
+        return
+    helper = ('import ctypes, subprocess, sys, time\n'
+              'window = int(sys.argv[1])\n'
+              'for _ in range(300):\n'
+              '    if not ctypes.windll.user32.IsWindow(window):\n'
+              '        break\n'
+              '    time.sleep(0.1)\n'
+              'time.sleep(0.5)\n'
+              'subprocess.Popen([sys.argv[2]], cwd=sys.argv[3])\n')
+    try:
+        subprocess.Popen([sys.executable, '-c', helper, str(window), str(exe), str(HERE)], cwd=HERE,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=CREATE_BREAKAWAY_FROM_JOB | NO_WINDOW, close_fds=True)
+    except OSError:
+        JOBS.emit('line', text='Close DolphinWorks and open it again to finish.', level='warning')
+        return
+    ctypes.windll.user32.PostMessageW(window, 0x0010, 0, 0)      # WM_CLOSE
+
+
 def engine_warning():
     """A line for a game's build when the engine library is older than the engine's source (a checkout)."""
     status = engine_status()
@@ -1487,6 +1606,7 @@ def state_payload():
         'ide': st.get('ide', 'auto'),
         'ides': list(find_ides()),
         'vs_toolset': st.get('vs_toolset', 'auto'),
+        'app_update': {'latest': app_latest(), 'git': (APP_ROOT / '.git').exists()},
         'build_env': build_env(),
         'gecko': usb_gecko(),
         'sd_cards': sd_cards(),
@@ -1668,6 +1788,10 @@ class Handler(BaseHTTPRequestHandler):
             if not parts:
                 return self.json({'ok': False, 'message': 'Tick a part to build.'})
             return self.json({'ok': JOBS.start('Build the engine', lambda: engine_build(parts)), 'busy': JOBS.busy})
+        if action == 'app_update':
+            return self.json({'ok': JOBS.start('Update DolphinWorks', app_update), 'busy': JOBS.busy})
+        if action == 'app_check':
+            return self.json({'latest': app_latest(fresh=True, wait=True)})
         if action == 'engine_update':
             return self.json({'ok': JOBS.start('Update the engine', engine_update), 'busy': JOBS.busy})
         if action == 'engine_editor':
@@ -2000,6 +2124,11 @@ def main():
     except OSError:
         pass
     PROJECTS = scan_projects()
+    for aside in HERE.glob('*.old'):                    # (programs an update renamed aside while they ran)
+        try:
+            aside.unlink()
+        except OSError:
+            pass
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         port = s.getsockname()[1]

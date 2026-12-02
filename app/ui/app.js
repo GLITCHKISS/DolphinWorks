@@ -395,8 +395,8 @@ function renderPages() {
       <option value="auto" ${state.ide === 'auto' ? 'selected' : ''}>Automatic (${esc(['VS Code', 'Cursor', 'Visual Studio'].find((n) => (state.ides || []).includes(n)) || 'none found')})</option>
       ${['Cursor', 'VS Code', 'Visual Studio'].map((n) => `<option value="${n}" ${state.ide === n ? 'selected' : ''} ${(state.ides || []).includes(n) ? '' : 'disabled'}>${n}${(state.ides || []).includes(n) ? '' : ' (not installed)'}</option>`).join('')}
       </select><div class="purpose">What the Content page's Open in IDE opens (Cursor and VS Code get Octave's Lua API too)</div></td></tr>
-    ${buildEnvRow()}</table>
-    <p class="muted">DolphinWorks ${esc(state.version)}</p>`;
+    ${buildEnvRow()}
+    ${appUpdateRow()}</table>`;
   $('#topStatus').innerHTML = [
     ['Toolchain', state.toolchains.length], ['Engine', state.octave], ['Dolphin', state.dolphin], ['USB Gecko', state.gecko],
   ].map(([n, ok]) => `<span class="chip"><span class="dot ${ok ? '' : 'off'}"></span>${n}</span>`).join('');
@@ -430,6 +430,26 @@ function buildEnvRow() {
       <option value="auto" ${chosen === 'auto' ? 'selected' : ''}>Automatic (${esc(auto)})</option>${options.join('')}
     </select><div class="purpose">The Visual Studio toolset the Engine page builds the editor and Windows game program with${
       env.wanted ? ` (the engine asks for ${esc(env.wanted)}; another one is used in its place, its project files left as they are)` : ''}</div>`);
+}
+
+// Settings' DolphinWorks row: this version against the newest release on GitHub, and the button that puts the
+// newest over this folder and starts DolphinWorks again (a git checkout: git pull).
+function appUpdateRow() {
+  const u = state.app_update || {};
+  const latest = u.latest;
+  const nums = (t) => ((String(t || '').match(/\d+(\.\d+)*/) || ['0'])[0]).split('.').map(Number);
+  const newer = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d > 0; } return false; };
+  const behind = !!latest && newer(nums(latest.tag), nums(state.version));
+  const status = u.git ? '<span class="muted">a git checkout: Update pulls the newest commits</span>'
+    : !latest ? '<span class="muted">asking GitHub for the newest release…</span>'
+    : behind ? `<span class="warn">${esc(latest.tag)} is out</span> <a class="fix inline" href="${esc(latest.url)}" target="_blank">what's new</a>`
+    : `<span class="ok">● up to date</span> <span class="muted">(newest: ${esc(latest.tag)})</span>`;
+  const label = u.git ? 'Update (git pull)' : behind ? `Update to ${esc(latest.tag)}` : 'Reinstall';
+  const can = !state.busy && (u.git || (latest && latest.zip));
+  return `<tr><th>DolphinWorks</th><td><div class="root"><span>${esc(state.version)}</span> ${status}
+      <button class="btn small" id="appUpdate" ${can ? '' : 'disabled'}>${label}</button>
+      <button class="btn small" id="appCheck">Check again</button></div>
+    <div class="purpose">The newest DolphinWorks from GitHub, put over this folder (your projects list and settings are kept); then it starts again</div></td></tr>`;
 }
 
 // the toolset an engine build would use: the one chosen in Settings where it's installed, else Automatic's
@@ -1453,6 +1473,26 @@ function bind() {
     await api('/api/settings', { ide: state.ide });
     toast(state.ide === 'auto' ? 'Code editor: automatic' : `Code editor: ${state.ide}`);
   });
+  // Settings: DolphinWorks' own updates
+  $('#settingsCard').addEventListener('click', async (e) => {
+    if (e.target.closest('#appCheck')) {
+      const r = await api('/api/app_check', {});
+      state.app_update = { ...(state.app_update || {}), latest: r.latest };
+      renderPages();
+      toast(r.latest ? `Newest DolphinWorks: ${r.latest.tag}` : "Couldn't reach GitHub");
+      return;
+    }
+    const b = e.target.closest('#appUpdate');
+    if (!b || b.disabled) return;
+    const u = state.app_update || {};
+    if (!confirm(u.git ? 'Pull the newest DolphinWorks (git pull) and start it again?'
+        : `Put DolphinWorks ${u.latest ? u.latest.tag : ''} over this one (${state.version})?\n\nIt downloads the release, `
+          + 'replaces the files that changed (your projects list and settings are kept), and starts DolphinWorks again: '
+          + 'a game playing in it ends first.')) return;
+    $('#log').innerHTML = '';
+    const r = await api('/api/app_update', {});
+    toast(r.ok ? 'Updating DolphinWorks: it starts again when it\'s done' : r.busy ? `Busy: ${r.busy}` : 'That did not start.');
+  });
   // Settings: the folders searched for projects
   $('#settingsCard').addEventListener('click', async (e) => {
     if (e.target.closest('#addRoot')) {
@@ -1500,7 +1540,8 @@ function bind() {
     if (!state || state.busy) return;
     const s = await api('/api/state');
     if (s.gecko !== state.gecko || JSON.stringify(s.sd_cards) !== JSON.stringify(state.sd_cards)
-        || JSON.stringify(s.build_env) !== JSON.stringify(state.build_env)) { state = s; render(); }
+        || JSON.stringify(s.build_env) !== JSON.stringify(state.build_env)
+        || JSON.stringify(s.app_update) !== JSON.stringify(state.app_update)) { state = s; render(); }
   }, 4000);
 }
 
