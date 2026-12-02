@@ -1131,6 +1131,29 @@ def engine_latest():
     return ENGINE_CACHE['latest']
 
 
+def build_env():
+    """Settings' Build environment: the C++ toolsets the engine's builder found (its --status: every Visual Studio's,
+    the one the engine's projects ask for, the one Automatic builds with). None until its status is in (asked for in
+    the background, so the page doesn't wait); {'old_builder': True} from a builder that can't choose one."""
+    status = ENGINE_CACHE['status']
+    if not status:
+        if not ENGINE_CACHE.get('asking'):
+            ENGINE_CACHE['asking'] = True
+
+            def ask():
+                try:
+                    engine_status()
+                finally:
+                    ENGINE_CACHE['asking'] = False
+            threading.Thread(target=ask, daemon=True).start()
+        return None
+    needs = status.get('needs') or {}
+    if 'visual_studios' not in needs:
+        return {'old_builder': True}
+    return {'studios': needs.get('visual_studios') or [], 'wanted': needs.get('toolset_wanted'),
+            'auto': needs.get('toolset')}
+
+
 def engine_payload(fresh=False):
     octave = find_octave()
     return {'status': engine_status(fresh), 'latest': engine_latest(), 'parts': ENGINE_PARTS,
@@ -1157,7 +1180,9 @@ def engine_build(parts):
         JOBS.emit('line', text="This Octave has no builder (Tools/builder.py): update it first.", level='error')
         return False
     dkp = chosen_toolchain()
-    args = [sys.executable, str(builder), '--build', ','.join(parts)] + (['--toolchain', str(dkp)] if dkp else [])
+    toolset = load_state().get('vs_toolset', 'auto')            # (Settings' Build environment: Automatic is the builder's own)
+    args = [sys.executable, str(builder), '--build', ','.join(parts)] + (['--toolchain', str(dkp)] if dkp else []) \
+        + (['--toolset', toolset] if toolset and toolset != 'auto' else [])
     JOBS.emit('line', text=f'Building the engine ({", ".join(parts)}) in {octave}', level='info')
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -1461,6 +1486,8 @@ def state_payload():
         'gecko_log': st.get('gecko_log', False),
         'ide': st.get('ide', 'auto'),
         'ides': list(find_ides()),
+        'vs_toolset': st.get('vs_toolset', 'auto'),
+        'build_env': build_env(),
         'gecko': usb_gecko(),
         'sd_cards': sd_cards(),
         'sd_card': st.get('sd_card'),
@@ -1586,7 +1613,8 @@ class Handler(BaseHTTPRequestHandler):
         project = by_id(body.get('id'))
         if action == 'settings':
             save_state(**{k: v for k, v in body.items() if k in
-                          ('toolchain', 'dolphin', 'profile', 'build_type', 'sd_log', 'gecko_log', 'sd_card', 'selected', 'ide')})
+                          ('toolchain', 'dolphin', 'profile', 'build_type', 'sd_log', 'gecko_log', 'sd_card', 'selected', 'ide',
+                           'vs_toolset')})
             return self.json({'ok': True})
         if action == 'gdb' and project:
             return self.json(start_gdb(project))

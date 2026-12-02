@@ -394,7 +394,8 @@ function renderPages() {
     <tr><th>Code editor</th><td><select id="ideSelect" class="ide-select">
       <option value="auto" ${state.ide === 'auto' ? 'selected' : ''}>Automatic (${esc(['VS Code', 'Cursor', 'Visual Studio'].find((n) => (state.ides || []).includes(n)) || 'none found')})</option>
       ${['Cursor', 'VS Code', 'Visual Studio'].map((n) => `<option value="${n}" ${state.ide === n ? 'selected' : ''} ${(state.ides || []).includes(n) ? '' : 'disabled'}>${n}${(state.ides || []).includes(n) ? '' : ' (not installed)'}</option>`).join('')}
-      </select><div class="purpose">What the Content page's Open in IDE opens (Cursor and VS Code get Octave's Lua API too)</div></td></tr></table>
+      </select><div class="purpose">What the Content page's Open in IDE opens (Cursor and VS Code get Octave's Lua API too)</div></td></tr>
+    ${buildEnvRow()}</table>
     <p class="muted">DolphinWorks ${esc(state.version)}</p>`;
   $('#topStatus').innerHTML = [
     ['Toolchain', state.toolchains.length], ['Engine', state.octave], ['Dolphin', state.dolphin], ['USB Gecko', state.gecko],
@@ -409,6 +410,33 @@ function pathRow(label, kind, path) {
     <span class="muted">${custom ? 'set' : 'found'}</span>
     ${custom ? `<button class="btn small" data-reset-path="${kind}" title="Find it automatically again">Auto</button>` : ''}
     <button class="btn small" data-set-path="${kind}">Change...</button></div></td></tr>`;
+}
+
+// Settings' Build environment: the C++ toolset the Engine page builds the editor and Windows game program with.
+// Automatic is the engine's own toolset where it's installed, else the newest installed (its builder decides).
+function buildEnvRow() {
+  const env = state.build_env;
+  const chosen = state.vs_toolset || 'auto';
+  const row = (body) => `<tr><th>Build environment</th><td>${body}</td></tr>`;
+  if (!env) return row('<span class="muted">Looking for Visual Studio...</span>');
+  if (env.old_builder) return row('<span class="muted">This engine\'s builder can\'t choose a toolset: update the engine</span>');
+  const found = new Map();                       // toolset -> the first Visual Studio that has it
+  for (const s of env.studios) for (const t of s.toolsets) if (!found.has(t)) found.set(t, s.name);
+  const options = [...found].map(([t, name]) => `<option value="${esc(t)}" ${chosen === t ? 'selected' : ''}>${esc(t)}: ${esc(name)}</option>`);
+  if (env.wanted && !found.has(env.wanted) && chosen !== env.wanted) options.push(`<option disabled>${esc(env.wanted)}: not installed (the engine's own)</option>`);
+  if (chosen !== 'auto' && !found.has(chosen)) options.push(`<option value="${esc(chosen)}" selected>${esc(chosen)}: not installed${chosen === env.wanted ? " (the engine's own)" : ''}</option>`);
+  const auto = env.auto ? env.auto + (env.wanted && env.auto !== env.wanted ? `, for the engine's ${env.wanted}` : '') : 'none found';
+  return row(`<select id="toolsetSelect" class="ide-select">
+      <option value="auto" ${chosen === 'auto' ? 'selected' : ''}>Automatic (${esc(auto)})</option>${options.join('')}
+    </select><div class="purpose">The Visual Studio toolset the Engine page builds the editor and Windows game program with${
+      env.wanted ? ` (the engine asks for ${esc(env.wanted)}; another one is used in its place, its project files left as they are)` : ''}</div>`);
+}
+
+// the toolset an engine build would use: the one chosen in Settings where it's installed, else Automatic's
+function buildToolset(needs) {
+  const chosen = state.vs_toolset || 'auto';
+  const installed = (needs.visual_studios || []).some((s) => s.toolsets.includes(chosen));
+  return chosen !== 'auto' && installed ? chosen : needs.toolset;
 }
 
 function renderStatus() {
@@ -612,7 +640,7 @@ function renderEngine() {
     ${s.old_builder ? '<p class="muted">This Octave is older than its builder\'s DolphinWorks mode: update it first.</p>' : `
     <table class="table packages engine-parts"><tr><th>Part</th><th>State</th><th>Built</th></tr>${parts}</table>
     <p class="needs">Needs: ${need(needs.toolchain, needs.toolchain_label || 'GameCube toolchain', 'devkitPro or gekko-toolchain (Packages)')}
-      · ${need(needs.msbuild, 'Visual Studio C++', 'for the editor and Windows program')}
+      · ${need(needs.msbuild, `Visual Studio C++${buildToolset(needs) ? ` (${buildToolset(needs)})` : ''}`, 'for the editor and Windows program')}
       · ${need(needs.vulkan, 'Vulkan SDK', 'for the shaders, the editor and Windows program')}</p>
     ${engine.editor_running ? '<p class="warn">The editor is open: close it before building the editor (its file is in use).</p>' : ''}
     <div class="row2"><button class="btn primary" data-engine="build" ${busy ? 'disabled' : ''}>Build ticked parts</button>
@@ -1412,8 +1440,14 @@ function bind() {
     const b = e.target.closest('[data-act]');
     if (b && !b.disabled) act(b.dataset.act);
   });
-  // Settings: which code editor Open in IDE opens
+  // Settings: which code editor Open in IDE opens; which C++ toolset the Engine page builds with
   $('#settingsCard').addEventListener('change', async (e) => {
+    if (e.target.id === 'toolsetSelect') {
+      state.vs_toolset = e.target.value;
+      await api('/api/settings', { vs_toolset: state.vs_toolset });
+      toast(state.vs_toolset === 'auto' ? 'Build environment: automatic' : `Build environment: ${state.vs_toolset}`);
+      return;
+    }
     if (e.target.id !== 'ideSelect') return;
     state.ide = e.target.value;
     await api('/api/settings', { ide: state.ide });
@@ -1465,7 +1499,8 @@ function bind() {
   setInterval(async () => {                  // the USB Gecko and SD cards, as they come and go
     if (!state || state.busy) return;
     const s = await api('/api/state');
-    if (s.gecko !== state.gecko || JSON.stringify(s.sd_cards) !== JSON.stringify(state.sd_cards)) { state = s; render(); }
+    if (s.gecko !== state.gecko || JSON.stringify(s.sd_cards) !== JSON.stringify(state.sd_cards)
+        || JSON.stringify(s.build_env) !== JSON.stringify(state.build_env)) { state = s; render(); }
   }, 4000);
 }
 
