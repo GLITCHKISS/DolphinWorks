@@ -67,6 +67,11 @@ opens in an Edge window instead.
   project and passed to its builds (`OCT_<NAME>=0/1`); a change compiles the game again. The parts off by default
   (navigation, network, video, splines, instancing, 3D text, console, stats) save about 1 MB of the GameCube's memory.
   The engine library for another set is built once, in a folder of its own beside the default one.
+- **Engines without Lua:** Octave-libogc's `main` is GameCube-only and C++ only (no Lua VM, no bindings, no
+  Windows game program); its `lua` branch keeps Lua. With an engine without Lua, the Engine page shows only the parts
+  its builder reports and says it has no Lua; New project makes C++ games only; the Lua API, new scripts and the
+  memory card's Generate (a Lua file) are left out; and a Lua game says plainly that it needs the `lua` branch
+  instead of failing to build.
 - **Memory card info:** Generate makes it for a game that saves (Octave applies Scripts/SaveInfo.lua at startup);
   animated icons from several pictures, a GIF or a strip.
 

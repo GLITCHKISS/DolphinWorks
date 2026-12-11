@@ -405,17 +405,23 @@ GITIGNORE = 'Packaged/\nBuild/\nIntermediate/\nGenerated/\n'
 
 def new_project(name, kind, where):
     """A new Octave game, made in code (no editor), from Octave's own Template: <where>/<name>/ with <name>.octp,
-    Config.ini, Assets/, Scripts/ -- and for Lua, Scripts/Startup.lua and Game.lua (the game); for C++,
-    Source/Main.cpp and Makefile_GCN (the engine found through OCTAVE, else this Octave's path). It builds and
-    runs as it is: "Hello, GameCube!", and A counts. Returns the .octp."""
+    Config.ini, Assets/, Scripts/ (with an engine that runs Lua) -- and for Lua, Scripts/Startup.lua and Game.lua
+    (the game); for C++, Source/Main.cpp and Makefile_GCN (the engine found through OCTAVE, else this Octave's path),
+    as the engine's Template has them (a Lua-less engine's Main.cpp sets no embedded scripts). It builds and runs as
+    it is: "Hello, GameCube!", and A counts. Returns the .octp."""
     octave = find_octave()
     template = octave / 'Template' if octave else None
-    if not template or not (template / 'Scripts' / 'Startup.lua').exists():
+    has_lua = engine_has_lua(octave)
+    if kind not in ('lua', 'cpp'):
+        raise ValueError('Lua or C++?')
+    if kind == 'lua' and has_lua is False:
+        raise ValueError(NO_LUA)
+    # (what each kind is made from: an engine without Lua has no Lua game in its Template, Scripts/ and all)
+    needs = template and template / ('Scripts/Startup.lua' if kind == 'lua' else 'Source/Main.cpp')
+    if not needs or not needs.exists():
         raise ValueError("This Octave's Template is older than DolphinWorks' New project: update it (Engine page).")
     if not PROJECT_NAME.match(name or ''):
         raise ValueError('A name is a letter, then letters, digits or _ (up to 32): it names the disc and its files.')
-    if kind not in ('lua', 'cpp'):
-        raise ValueError('Lua or C++?')
     where = Path(where)
     if not where.is_dir():
         raise ValueError(f'Not a folder: {where}')
@@ -424,7 +430,8 @@ def new_project(name, kind, where):
         raise ValueError(f'{root} is there already.')
     named = lambda text: text.replace('OctTemplate', name)
     (root / 'Assets').mkdir(parents=True)
-    (root / 'Scripts').mkdir()
+    if has_lua is not False:                       # (scripts beside the game: only with an engine that runs them)
+        (root / 'Scripts').mkdir()
     (root / f'{name}.octp').write_text(f'name={name}\nassets=Assets\n', newline='\n')
     (root / 'Config.ini').write_text(named((template / 'Config.ini').read_text()), newline='\n')
     if kind == 'lua':
@@ -684,7 +691,8 @@ def write_code_settings(project):
         includes += [(octave / x).as_posix() for x in ('Engine/Source', 'Engine/Source/Engine', 'External', 'External/Bullet')]
     if dkp:
         includes += [(dkp / x).as_posix() for x in ('libogc/include', 'devkitPPC/powerpc-eabi/include')]
-    defines = ['PLATFORM_GAMECUBE=1', 'PLATFORM_DOLPHIN=1', 'API_GX=1', 'GEKKO=1', 'LUA_ENABLED=1']
+    has_lua = engine_has_lua(octave) is not False
+    defines = ['PLATFORM_GAMECUBE=1', 'PLATFORM_DOLPHIN=1', 'API_GX=1', 'GEKKO=1'] + (['LUA_ENABLED=1'] if has_lua else [])
     if (folder / 'Source').is_dir():
         (folder / 'CppProperties.json').write_text(json.dumps({'configurations': [
             {'name': 'GameCube', 'includePath': includes, 'defines': defines, 'intelliSenseMode': 'linux-gcc-x86'}]}, indent=2) + '\n')
@@ -693,6 +701,8 @@ def write_code_settings(project):
     (vscode / 'c_cpp_properties.json').write_text(json.dumps({'version': 4, 'configurations': [
         {'name': 'GameCube', 'includePath': [i.replace('${workspaceRoot}', '${workspaceFolder}') for i in includes],
          'defines': defines, 'cStandard': 'c11', 'cppStandard': 'gnu++20', 'intelliSenseMode': 'linux-gcc-x86'}]}, indent=2) + '\n')
+    if not has_lua:                                # (an engine without Lua: no Lua API to give the editor)
+        return
     api = lua_api()
     lines = ['---@meta', '-- Octave\'s Lua API, read from the installed engine by DolphinWorks (made again each time it opens the code).']
     for name, values in api['enums'].items():
@@ -784,6 +794,8 @@ def scan_projects():
             'builder': str(builders[0]) if builders else None,
             'elf': str(elf) if (elf := octp.parent / 'Build' / 'GCN' / f'{name}.elf').exists() else None,   # (for GDB)
             'engine': 'Octave Engine' + (' + custom code' if (octp.parent / 'Source').is_dir() else ''),
+            # (a Lua game: scripts and no code of its own, which an engine without Lua can't build)
+            'own_code': own_code(octp.parent), 'lua_scripts': lua_scripts(octp.parent),
             'modified': max(octp.stat().st_mtime, iso.stat().st_mtime if iso.exists() else 0),
         })
     projects.extend(scan_disc_images(roots, projects))
@@ -1072,6 +1084,30 @@ def engine_features(octave=None):
     return FEATURES_CACHE['features']
 
 
+def engine_has_lua(octave=None):
+    """Whether the engine runs Lua: Octave-libogc's main is GameCube-only, C++ games only (no Lua VM, no bindings);
+    its lua branch keeps Lua. An engine without Lua has neither Engine/Source/LuaBindings nor External/Lua, or lists
+    its parts with their defaults (OctFeatures.mk's NAME:tag:default, which came after the LUA part) without LUA.
+    None without an engine."""
+    octave = octave or find_octave()
+    if not octave:
+        return None
+    if not ((octave / 'Engine' / 'Source' / 'LuaBindings').is_dir() or (octave / 'External' / 'Lua').is_dir()):
+        return False
+    features = engine_features(octave) or []
+    return not (features and features[0]['listed_default'] and not any(f['name'] == 'LUA' for f in features))
+
+
+NO_LUA = ("This engine (Octave-libogc's main) has no Lua: it builds C++ games only. Octave-libogc's lua branch keeps "
+          "Lua: set the Engine to a checkout of it (Settings) for Lua games.")
+
+
+def lua_scripts(folder):
+    """Whether a project has Lua scripts (Scripts/, any depth)."""
+    scripts = Path(folder) / 'Scripts'
+    return scripts.is_dir() and next(scripts.rglob('*.lua'), None) is not None
+
+
 def project_parts(project, features):
     """The parts this project sets other than the engine's defaults: {NAME: 0 or 1}, only parts this engine has."""
     chosen = load_state().get('engine_parts', {}).get(project['octp']) or {}
@@ -1116,13 +1152,35 @@ def build(project, options):
         env.pop(f'OCT_{f["name"]}', None)
     for name, on in parts.items():
         env[f'OCT_{name}'] = str(on)
+    # A game in Lua (its scripts, no code of its own) needs an engine with Lua: said plainly here, rather than a
+    # build that fails or a game that starts and runs nothing. A C++ game's scripts beside it only don't run.
+    folder = Path(project['octp']).parent
+    if lua_scripts(folder):
+        why = NO_LUA if not engine_has_lua(octave) else \
+            "Lua is left out of this game's engine (Build page: Engine parts)." if parts.get('LUA') == 0 else None
+        if why and not own_code(folder):
+            JOBS.emit('line', text=f'{project["title"]} is a Lua game (Scripts/, and no Source/ and Makefile_GCN of its own). '
+                                   + why, level='error')
+            return False
+        if why:
+            JOBS.emit('line', text=f"Its Lua scripts (Scripts/) won't run: {why}", level='warning')
+    # a C++ game made from an engine with Lua sets the embedded scripts its packager made; one without makes none
+    if own_code(folder) and not engine_has_lua(octave):
+        for src in (folder / 'Source').glob('*.cpp'):
+            try:
+                stale = b'EmbeddedScripts' in src.read_bytes()
+            except OSError:
+                stale = False
+            if stale:
+                JOBS.emit('line', text=f"Source/{src.name} still sets the embedded scripts (EmbeddedScripts.h), which an engine "
+                                       "without Lua doesn't make: take those lines out (the engine's Template/Source/Main.cpp "
+                                       "shows it without them).", level='warning')
     # They're compile flags, and make can't tell when they change: switched since this project's last
     # build (or unknown), its compiled code is made again -- its Intermediate/GCN cleared, as a whole
     # (deleting some of what's in it, the .d files say, left stale objects that crashed a game).
     # (A project with no parts set has the same flags as before parts could be: no rebuild for that.)
     flags = ' '.join(f'{k}={env[k]}' for k in ('SDLOG', 'GECKOLOG', 'DIAG', 'GDB')) \
         + ''.join(f' OCT_{name}={on}' for name, on in sorted(parts.items()))
-    folder = Path(project['octp']).parent
     built_with = load_state().get('build_flags', {})
     if built_with.get(project['octp']) != flags:
         intermediate = folder / 'Intermediate' / 'GCN'
@@ -1268,10 +1326,21 @@ def build_env():
             'auto': needs.get('toolset')}
 
 
+def engine_parts(status):
+    """The parts the engine's builder reports (its --status): an engine without Lua (Octave-libogc's main) has no
+    Windows game program (runtime), so no row for it; a part DolphinWorks doesn't know is shown by its key."""
+    reported = (status or {}).get('parts')
+    if not isinstance(reported, dict):
+        return list(ENGINE_PARTS)
+    known = [p for p in ENGINE_PARTS if p[0] in reported]
+    return known + [(key, key, '') for key in reported if key not in {p[0] for p in ENGINE_PARTS}]
+
+
 def engine_payload(fresh=False):
     octave = find_octave()
-    return {'status': engine_status(fresh), 'latest': engine_latest(), 'parts': ENGINE_PARTS,
-            'octave': str(octave) if octave else None,
+    status = engine_status(fresh)
+    return {'status': status, 'latest': engine_latest(), 'parts': engine_parts(status),
+            'lua': engine_has_lua(octave), 'octave': str(octave) if octave else None,
             'editor_running': bool(octave) and process_running(octave / 'Octave.exe')}
 
 
@@ -1346,7 +1415,7 @@ def engine_update():
         ok = run_logged(['git', 'pull', '--ff-only'], octave, dict(os.environ))
         VERSIONS.clear()
         status = engine_status(fresh=True)
-        stale = [name for key, name, _ in ENGINE_PARTS if status and (status.get('parts', {}).get(key) or {}).get('stale')]
+        stale = [name for key, name, _ in engine_parts(status) if status and (status.get('parts', {}).get(key) or {}).get('stale')]
         JOBS.emit('line', text=('Updated.' + (f' Changed since they were built: {", ".join(stale)} (Engine page: Build).'
                                               if stale else '')) if ok else
                   'git pull did not fast-forward (local commits, or changes in the way): the lines above say which.',
@@ -1724,6 +1793,7 @@ def state_payload():
         'ides': list(find_ides()),
         'vs_toolset': st.get('vs_toolset', 'auto'),
         'engine_features': engine_features(octave),
+        'engine_lua': engine_has_lua(octave),
         'engine_parts': st.get('engine_parts', {}),
         'app_update': {'latest': app_latest(), 'git': (APP_ROOT / '.git').exists()},
         'build_env': build_env(),
@@ -1756,7 +1826,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
-        query = urllib.parse.parse_qs(url.query)
+        query = urllib.parse.parse_qs(url.query, keep_blank_values=True)   # (?fresh: a flag with no value)
         if url.path == '/api/state':
             return self.json(state_payload())
         if url.path == '/api/history':
@@ -1786,7 +1856,8 @@ class Handler(BaseHTTPRequestHandler):
             head = disc.read_range(project['iso'], entry['offset'], entry['size'], 512)
             return self.json({'ok': True, **entry, 'asset': disc.asset_info(head)})
         if url.path == '/api/luaapi':
-            return self.json(lua_api())
+            # (an engine without Lua: an empty API, and lua false, so the page offers none)
+            return self.json({**lua_api(), 'lua': engine_has_lua() is not False})
         if url.path == '/api/file':
             try:
                 path = project_file(by_id(query.get('id', [''])[0]), query.get('path', [''])[0])
@@ -1886,6 +1957,9 @@ class Handler(BaseHTTPRequestHandler):
             PROJECTS = scan_projects()
             return self.json({'ok': True})
         if action == 'generate_card' and project and project['octp']:
+            if engine_has_lua() is False:               # (SaveInfo.lua is applied by the engine's Lua startup)
+                return self.json({'ok': False, 'message': "This engine has no Lua, so no Scripts/SaveInfo.lua: the game's "
+                                  "C++ sets the memory card info itself (SYS_SetSaveInfo)."})
             try:
                 made = disc.generate_save_info(Path(project['octp']).parent, (project['bnr'] or {}).get('title') or project['title'],
                                                'Saved game', project['bnr'])
@@ -1921,7 +1995,7 @@ class Handler(BaseHTTPRequestHandler):
                 PROJECTS = scan_projects()
             return self.json({'ok': True, 'message': note})
         if action == 'engine_build':
-            parts = [k for k in body.get('parts', []) if k in {key for key, _, _ in ENGINE_PARTS}]
+            parts = [k for k in body.get('parts', []) if k in {key for key, _, _ in engine_parts(engine_status())}]
             if not parts:
                 return self.json({'ok': False, 'message': 'Tick a part to build.'})
             return self.json({'ok': JOBS.start('Build the engine', lambda: engine_build(parts)), 'busy': JOBS.busy})
@@ -2022,6 +2096,8 @@ class Handler(BaseHTTPRequestHandler):
                     update_asset_settings(project, str(body.get('source', '')), body.get('settings') or {})
                     return self.json({'ok': True})
                 if action == 'new_script':
+                    if engine_has_lua() is False:
+                        raise ValueError(NO_LUA)
                     name = str(body.get('name', '')).strip()
                     if not re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,63}$', name):
                         raise ValueError('A script name is letters, digits and _ (it names its Lua class too).')

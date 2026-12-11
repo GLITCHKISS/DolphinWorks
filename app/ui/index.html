@@ -201,11 +201,13 @@
         <label class="field">Name <input id="newName" required maxlength="32" pattern="[A-Za-z][A-Za-z0-9_]*"
           placeholder="MyGame" autocomplete="off"><span class="hint">Letters, digits and _: it names the disc and its files.</span></label>
         <div class="kinds">
-          <label class="kind"><input type="radio" name="newKind" value="lua" checked><b>Lua</b>
+          <label class="kind" id="newKindLua"><input type="radio" name="newKind" value="lua" checked><b>Lua</b>
             <span>Scripts only: <code>Startup.lua</code> starts it, <code>Game.lua</code> is the game. Nothing to compile.</span></label>
           <label class="kind"><input type="radio" name="newKind" value="cpp"><b>C++</b>
-            <span><code>Source/Main.cpp</code> and a Makefile, linked with the engine. Lua still runs beside it.</span></label>
+            <span><code>Source/Main.cpp</code> and a Makefile, linked with the engine.<span id="newCppLua"> Lua still runs beside it.</span></span></label>
         </div>
+        <p class="note" id="newNoLua" hidden>C++ only: this engine has no Lua (Octave-libogc's main). Its <b>lua</b> branch
+          keeps Lua, for Lua games.</p>
         <label class="field">Where <span class="where-row"><select id="newWhere"></select>
           <button type="button" class="btn small" id="newBrowse">Browse…</button></span></label>
         <p class="err" id="newError"></p>

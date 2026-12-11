@@ -80,6 +80,7 @@ function renderDetail() {
     <div class="dtitle"><div><h2 id="ptitle" title="Click to rename (here in DolphinWorks only)">${esc(p.title)}<span class="rename" aria-hidden="true">✎</span></h2><div class="path">${esc(p.root)}</div></div>
       <button class="btn" data-act="folder">${ICONS.folder} Open Folder</button></div>
     <div class="tags"><span class="tag">GameCube</span><span class="tag">ISO</span><span class="tag">${esc(p.engine)}</span></div>
+    ${luaGameWarning(p)}
     <div class="actions">
       <button class="action blue" data-act="build" ${busy || !p.octp ? 'disabled' : ''} ${p.octp ? '' : 'title="A disc image on its own: nothing to build"'}>${ICONS.build}<div><b>Build</b><span>Disc image</span></div></button>
       <button class="action green" data-act="run" ${p.built ? '' : 'disabled'}>${ICONS.run}<div><b>Run in Dolphin</b><span>${esc(state.profile)} profile</span></div></button>
@@ -87,6 +88,14 @@ function renderDetail() {
       <button class="action gray" data-act="editor" ${p.octp ? '' : 'disabled'}>${ICONS.edit}<div><b>Open in Editor</b><span>Octave</span></div></button>
     </div>
     <div class="info-row">${discCards(p)}</div>`;
+}
+
+// A Lua game (scripts, no code of its own) with an engine without Lua: said before its build would fail
+const luaGame = (p) => !!(p && p.octp && p.lua_scripts && !p.own_code);
+function luaGameWarning(p) {
+  if (!luaGame(p) || state.engine_lua !== false) return '';
+  return `<p class="warn lua-warn">This is a Lua game, and the engine (${esc(state.octave || '')}) has no Lua: it builds C++ games
+    only. Octave-libogc's <b>lua</b> branch keeps Lua: set the Engine to a checkout of it in Settings to build this one.</p>`;
 }
 
 // --- what the disc says about itself, and what its saves show: all editable ----------------------
@@ -137,6 +146,9 @@ function discCards(p) {
   let card = `<div class="subcard wide"><h3>Memory Card</h3><p class="note">${octave && !p.saves
     ? `This game doesn't save: nothing in its scripts or code writes one (System.WriteSave, SYS_WriteSave), so the memory card
        has nothing of it to show. Once it saves, its saves can have an icon and banner here.`
+    : octave && state.engine_lua === false
+    ? `No save info yet: the game's saves show bare on the memory card screen. This engine has no Lua, so no
+       Scripts/SaveInfo.lua: the game's C++ sets it (SYS_SetSaveInfo), and then it can be edited here.`
     : octave
     ? `No save info yet: the game's saves show bare on the memory card screen. Generate makes it (Scripts/SaveInfo.lua: an icon and
        banner from the disc banner, the title), which Octave applies at startup; then edit it here.
@@ -347,6 +359,7 @@ function renderPages() {
       <tr><th>Gecko log</th><td>${state.gecko_log ? 'on: the log, live over the USB Gecko (the Debug page)' : 'off'}</td></tr>
       <tr><th>Engine</th><td>${esc(state.octave || 'not installed')}</td></tr>
       <tr><th>Output</th><td>${esc(p.iso)}</td></tr></table>
+    ${luaGameWarning(p)}
     <div class="row2" style="margin-top:12px"><button class="btn primary" data-act="build" ${state.busy ? 'disabled' : ''}>Build</button>
       <button class="btn" id="moreOptions2" ${p.builder ? '' : 'disabled'}>More build options...</button></div>
     ${partsSection(p)}` : '<div class="empty">Choose a project first.</div>';
@@ -413,7 +426,8 @@ function partsSection(p) {
   const changed = features.filter((f) => f.name in chosen && Number(chosen[f.name]) !== f.default).length;
   const rows = features.map((f) => {
     const on = f.name in chosen ? !!Number(chosen[f.name]) : !!f.default;
-    return `<label class="check part" title="${esc(f.about)}"><input type="checkbox" data-part-name="${esc(f.name)}" ${on ? 'checked' : ''}>
+    const needed = f.name === 'LUA' && on && luaGame(p);           // (a Lua game is its scripts: Lua stays in)
+    return `<label class="check part" title="${esc(needed ? 'A Lua game needs Lua' : f.about)}"><input type="checkbox" data-part-name="${esc(f.name)}" ${on ? 'checked' : ''} ${needed ? 'disabled' : ''}>
       <span><b>${esc(f.label)}</b>${on !== !!f.default ? ` <span class="warn">${on ? 'put in' : 'left out'}</span>` : ''}
         <span class="purpose">${esc(f.about)}${f.default ? '' : ' Off by default.'}</span></span></label>`;
   }).join('');
@@ -670,6 +684,8 @@ function renderEngine() {
     return `<tr><td><label class="check"><input type="checkbox" data-part="${key}" ${tick ? 'checked' : ''}> ${esc(name)}</label>
       <div class="purpose">${esc(purpose)}</div></td><td>${state_}</td><td class="muted">${esc(when(p.time))}</td></tr>`;
   }).join('');
+  // (an engine without Lua builds no Windows game program: its builder reports no runtime part)
+  const windows = engine.parts.some(([key]) => key === 'runtime') ? ' and Windows program' : '';
   const need = (ok, name, fix) => `<span class="${ok ? 'ok' : 'err'}">${ok ? '●' : '○'} ${esc(name)}</span>${ok ? '' : ` <span class="muted">${esc(fix)}</span>`}`;
   card.innerHTML = `
     <table class="table engine-head">
@@ -677,13 +693,15 @@ function renderEngine() {
       <tr><th>Newest</th><td>${update}
         <button class="btn small" data-engine="update" ${busy ? 'disabled' : ''}>${s.git ? 'Update (git pull)' : behind ? `Update to ${esc(latest.tag)}` : 'Reinstall'}</button></td></tr>
       <tr><th>Where</th><td>${esc(engine.octave)} <button class="btn small" data-engine="folder">${ICONS.folder} Open folder</button></td></tr>
+      <tr><th>Lua</th><td>${engine.lua === false ? `<span class="warn">none</span> <span class="muted">C++ games only (Octave-libogc's main);
+        its <b>lua</b> branch keeps Lua, for Lua games</span>` : '<span class="ok">● yes</span> <span class="muted">Lua and C++ games</span>'}</td></tr>
     </table>
     <h2 class="later">Build it ${s.old_builder ? '' : '<span class="muted small">(its own builder, Tools/builder.py, without its window)</span>'}</h2>
     ${s.old_builder ? '<p class="muted">This Octave is older than its builder\'s DolphinWorks mode: update it first.</p>' : `
     <table class="table packages engine-parts"><tr><th>Part</th><th>State</th><th>Built</th></tr>${parts}</table>
     <p class="needs">Needs: ${need(needs.toolchain, needs.toolchain_label || 'GameCube toolchain', 'devkitPro or gekko-toolchain (Packages)')}
-      · ${need(needs.msbuild, `Visual Studio C++${buildToolset(needs) ? ` (${buildToolset(needs)})` : ''}`, 'for the editor and Windows program')}
-      · ${need(needs.vulkan, 'Vulkan SDK', 'for the shaders, the editor and Windows program')}</p>
+      · ${need(needs.msbuild, `Visual Studio C++${buildToolset(needs) ? ` (${buildToolset(needs)})` : ''}`, `for the editor${windows}`)}
+      · ${need(needs.vulkan, 'Vulkan SDK', `for the shaders, the editor${windows}`)}</p>
     ${engine.editor_running ? '<p class="warn">The editor is open: close it before building the editor (its file is in use).</p>' : ''}
     <div class="row2"><button class="btn primary" data-engine="build" ${busy ? 'disabled' : ''}>Build ticked parts</button>
       <button class="btn" data-engine="refresh">Check again</button></div>`}`;
@@ -735,6 +753,7 @@ async function loadContent(keepOpen = true) {
   $('#cRootHint').textContent = '';
   const projectOnly = ['#cNewScript', '#cAddFiles', '#cConvert'];
   projectOnly.forEach((b) => { $(b).disabled = !p || !p.octp; });
+  $('#cNewScript').hidden = state.engine_lua === false;          // (an engine without Lua: no scripts to add)
   $('#page-content [data-act="build"]').disabled = !p || !p.octp;
   $('.cdrop-hint').style.display = p && p.octp && C.mode !== 'disc' ? '' : 'none';
   $('#cMode').style.display = p && p.octp ? '' : 'none';
@@ -749,7 +768,7 @@ async function loadContent(keepOpen = true) {
   $$('#cMode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (C.mode || 'project')));
   if (C.mode === 'disc') return loadDisc(p);
   if (C.project !== p.id) { C.project = p.id; C.open = null; C.dirty = false; }
-  if (!C.api) api('/api/luaapi').then((a) => { C.api = a; });
+  if (!C.api && state.engine_lua !== false) api('/api/luaapi').then((a) => { C.api = a; });
   const r = await api('/api/content?id=' + encodeURIComponent(p.id));
   if (!r.ok) { $('#cTree').innerHTML = `<div class="empty">${esc(r.message)}</div>`; return; }
   C.data = r;
@@ -1091,7 +1110,7 @@ function contentMenu(x, y, target) {
       C.folds[dir] = true;
       await loadContent();
     }],
-    ['New script…', async () => {
+    state.engine_lua === false ? null : ['New script…', async () => {
       const name = prompt('A new Lua script (a node script: Create and Tick). Its name:', 'Player');
       if (!name) return;
       const r = await api('/api/new_script', { id: p.id, name: name.trim(), folder: dir.startsWith('Scripts') ? dir : 'Scripts' });
@@ -1101,7 +1120,7 @@ function contentMenu(x, y, target) {
       openFile(r.path);
     }],
     ['Add files here…', () => { C.dropFolder = rawFolderOf(dir.startsWith('Raw') ? dir + '/' : 'Raw/'); $('#cAddFiles').click(); }],
-  ];
+  ].filter(Boolean);                                            // (New script… only with an engine that runs Lua)
   if (target) {
     items.push(null, ['Rename…', async () => {
       const old = target.path.split('/').pop();
@@ -1337,6 +1356,12 @@ function bindNewProject() {
     $('#newError').textContent = '';
     $('#newName').value = '';
     fillWhere();
+    // an engine without Lua (Octave-libogc's main): C++ games only, and no Lua beside them
+    const noLua = state.engine_lua === false;
+    $('#newKindLua').hidden = noLua;
+    $('#newNoLua').hidden = !noLua;
+    $('#newCppLua').hidden = noLua;
+    if (noLua) document.querySelector('input[name="newKind"][value="cpp"]').checked = true;
     dialog.showModal();
     $('#newName').focus();
   };

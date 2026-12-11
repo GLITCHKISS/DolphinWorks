@@ -348,6 +348,8 @@ a.fix { color: #8fb5ff; }
 .parts .check { align-items: flex-start; margin: 6px 0; }
 .parts .check input { margin-top: 2px; flex: none; }
 .parts .purpose { display: block; }
+/* a Lua game with an engine without Lua (the project and Build pages) */
+.lua-warn { font-size: 13px; line-height: 1.45; margin: 10px 0; }
 .warn { color: #e0b252; }
 #settingsCard .table { table-layout: fixed; }
 #settingsCard .table th { width: 110px; vertical-align: top; padding-top: 13px; }
