@@ -342,6 +342,12 @@ a.fix { color: #8fb5ff; }
 .engine-parts th:nth-child(2) { width: 26%; }
 .engine-parts .check { display: inline-flex; gap: 8px; align-items: center; margin: 0; }
 .needs { margin: 12px 0; font-size: 13px; line-height: 1.7; }
+/* the Build page's Engine parts: a tick box each, in columns */
+#buildCard h2 .small { font-size: 13px; font-weight: 400; }
+.parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0 20px; }
+.parts .check { align-items: flex-start; margin: 6px 0; }
+.parts .check input { margin-top: 2px; flex: none; }
+.parts .purpose { display: block; }
 .warn { color: #e0b252; }
 #settingsCard .table { table-layout: fixed; }
 #settingsCard .table th { width: 110px; vertical-align: top; padding-top: 13px; }

@@ -348,7 +348,8 @@ function renderPages() {
       <tr><th>Engine</th><td>${esc(state.octave || 'not installed')}</td></tr>
       <tr><th>Output</th><td>${esc(p.iso)}</td></tr></table>
     <div class="row2" style="margin-top:12px"><button class="btn primary" data-act="build" ${state.busy ? 'disabled' : ''}>Build</button>
-      <button class="btn" id="moreOptions2" ${p.builder ? '' : 'disabled'}>More build options...</button></div>` : '<div class="empty">Choose a project first.</div>';
+      <button class="btn" id="moreOptions2" ${p.builder ? '' : 'disabled'}>More build options...</button></div>
+    ${partsSection(p)}` : '<div class="empty">Choose a project first.</div>';
   const b2 = $('#moreOptions2');
   if (b2) b2.onclick = () => $('#moreOptions').click();
   $$('.profile').forEach((el) => el.classList.toggle('active', el.dataset.profile === state.profile));
@@ -400,6 +401,27 @@ function renderPages() {
   $('#topStatus').innerHTML = [
     ['Toolchain', state.toolchains.length], ['Engine', state.octave], ['Dolphin', state.dolphin], ['USB Gecko', state.gecko],
   ].map(([n, ok]) => `<span class="chip"><span class="dot ${ok ? '' : 'off'}"></span>${n}</span>`).join('');
+}
+
+// The Build page's Engine parts: the engine's parts (its Engine/OctFeatures.mk), each ticked in or out for this
+// project; a part set other than its default is kept for the project, and Build passes it (OCT_<NAME>=0/1). An engine
+// without OctFeatures.mk can't leave parts out: no section.
+function partsSection(p) {
+  const features = state.engine_features;
+  if (!p.octp || !features || !features.length) return '';
+  const chosen = (state.engine_parts || {})[p.octp] || {};
+  const changed = features.filter((f) => f.name in chosen && Number(chosen[f.name]) !== f.default).length;
+  const rows = features.map((f) => {
+    const on = f.name in chosen ? !!Number(chosen[f.name]) : !!f.default;
+    return `<label class="check part" title="${esc(f.about)}"><input type="checkbox" data-part-name="${esc(f.name)}" ${on ? 'checked' : ''}>
+      <span><b>${esc(f.label)}</b>${on !== !!f.default ? ` <span class="warn">${on ? 'put in' : 'left out'}</span>` : ''}
+        <span class="purpose">${esc(f.about)}${f.default ? '' : ' Off by default.'}</span></span></label>`;
+  }).join('');
+  return `<h2 class="later">Engine parts <span class="muted small">${changed ? `${changed} not at the engine's default` : "the engine's defaults"}</span></h2>
+    <div class="parts">${rows}</div>
+    <p class="note">What goes into this game's engine. The parts off by default (navigation, network, video, splines, instancing,
+      3D text, console, stats) save about 1 MB of the GameCube's memory together. A change compiles the game again at its next
+      Build; the engine library for a set other than the defaults is built in a folder of its own the first time (a few minutes).</p>`;
 }
 
 // a Settings row for a folder DolphinWorks finds by itself, or that's set by hand
@@ -1459,6 +1481,17 @@ function bind() {
   document.body.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (b && !b.disabled) act(b.dataset.act);
+  });
+  // the Build page's Engine parts: a part ticked in or out for the selected project
+  $('#buildCard').addEventListener('change', async (e) => {
+    const box = e.target.closest('[data-part-name]');
+    const p = project();
+    if (!box || !p) return;
+    const r = await api('/api/engine_part', { id: p.id, name: box.dataset.partName, on: box.checked });
+    if (!r.ok) { toast(r.message || 'Not saved.'); return renderPages(); }
+    state.engine_parts = { ...(state.engine_parts || {}), [p.octp]: r.parts };
+    renderPages();
+    toast(`${box.closest('label').querySelector('b').textContent} ${box.checked ? 'in' : 'out'}: the next Build compiles the game again`);
   });
   // Settings: which code editor Open in IDE opens; which C++ toolset the Engine page builds with
   $('#settingsCard').addEventListener('change', async (e) => {

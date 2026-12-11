@@ -1017,6 +1017,79 @@ def run_logged(args, cwd, env):
     return proc.wait() == 0
 
 
+# --- the engine's parts a game puts in or leaves out (Engine/OctFeatures.mk) ---------------------------
+# Octave-libogc lists them in Engine/OctFeatures.mk (NAME:tag:default; an older one NAME:tag, every part in), and a
+# build reads OCT_<NAME>=0/1 from the environment. The engine library for a set other than the defaults is built in
+# its own folder (Engine/Build/GCN_nonav..., beside the default one), so nothing on the engine's side needs clearing.
+
+FEATURES_CACHE = {'key': None, 'features': None}
+FEATURE_LABELS = {'UI_EXTRAS': 'UI extras', 'TEXT3D': '3D text', 'LUA': 'Lua'}
+
+
+def feature_notes(header):
+    """Each part's first sentence from EngineFeatures.h's comment ("//   OCT_PHYSICS     Bullet: collision ...")."""
+    notes, name = {}, None
+    try:
+        lines = header.read_text(errors='replace').splitlines()
+    except OSError:
+        return notes
+    for line in lines:
+        m = re.match(r'//\s+OCT_([A-Z0-9_]+)\s+(\S.*)$', line)
+        if m:
+            name = m.group(1)
+            notes[name] = m.group(2).strip()
+        elif name and (m := re.match(r'//\s{6,}(\S.*)$', line)):   # (its next lines, indented under it)
+            notes[name] += ' ' + m.group(1).strip()
+        else:
+            name = None
+    return {k: (re.match(r'(.+?\.)(?:\s|$)', v) or re.match(r'(.+)', v)).group(1) for k, v in notes.items()}
+
+
+def engine_features(octave=None):
+    """The engine's parts: [{'name', 'tag', 'default', 'label', 'about'}] in OctFeatures.mk's order; None for an
+    engine without OctFeatures.mk (its parts can't be chosen). Read again when either file changes."""
+    octave = octave or find_octave()
+    if not octave:
+        return None
+    mk, header = octave / 'Engine' / 'OctFeatures.mk', octave / 'Engine' / 'Source' / 'Engine' / 'EngineFeatures.h'
+    try:
+        key = (str(mk), mk.stat().st_mtime, header.stat().st_mtime if header.exists() else 0)
+    except OSError:
+        return None
+    if FEATURES_CACHE['key'] != key:
+        text = mk.read_text(errors='replace').replace('\\\n', ' ')       # (the list goes on over several lines)
+        m = re.search(r'^OCT_FEATURES\s*:?=\s*(.*)$', text, re.M)
+        notes = feature_notes(header)
+        features = []
+        for entry in (m.group(1).split() if m else []):
+            bits = entry.split(':')
+            if len(bits) < 2 or not re.match(r'^[A-Z0-9_]+$', bits[0]):
+                continue
+            features.append({'name': bits[0], 'tag': bits[1], 'default': int(bits[2] == '1') if len(bits) > 2 else 1,
+                             'label': FEATURE_LABELS.get(bits[0], bits[0].replace('_', ' ').capitalize()),
+                             'about': notes.get(bits[0], ''), 'listed_default': len(bits) > 2})
+        FEATURES_CACHE.update(key=key, features=features or None)
+    return FEATURES_CACHE['features']
+
+
+def project_parts(project, features):
+    """The parts this project sets other than the engine's defaults: {NAME: 0 or 1}, only parts this engine has."""
+    chosen = load_state().get('engine_parts', {}).get(project['octp']) or {}
+    return {f['name']: int(chosen[f['name']]) for f in features or []
+            if f['name'] in chosen and int(chosen[f['name']]) != f['default']}
+
+
+def parts_variant(features, chosen):
+    """The engine library's folder suffix for a set (OctFeatures.mk's OCT_VARIANT): '' for the defaults."""
+    return ''.join(('_no' if chosen[f['name']] == 0 else '_with') + f['tag'] for f in features if f['name'] in chosen)
+
+
+def own_code(folder):
+    """Whether a project carries its own game code (Source/ and Makefile_GCN): Octave compiles it in its folder. One
+    without is compiled as Octave's Standalone program, in the engine's Standalone/ (shared by all such projects)."""
+    return (Path(folder) / 'Source').is_dir() and (Path(folder) / 'Makefile_GCN').exists()
+
+
 def build(project, options):
     octave, dkp = find_octave(), chosen_toolchain()
     if not octave:
@@ -1035,16 +1108,40 @@ def build(project, options):
     env['GDB'] = '1' if options.get('build_type') == 'Debug (GDB)' else ''          # (the debug stub: waits for GDB)
     env['GECKOLOG'] = '1' if options.get('gecko_log') and not env['GDB'] else ''    # (GDB has the Gecko to itself)
     env['DIAG'] = '1' if options.get('build_type') == 'Diagnostic' else ''
+    # the engine's parts this project sets other than their defaults (the project's page: Engine parts); the rest
+    # at the engine's defaults, whatever this PC's own environment says
+    features = engine_features(octave) or []
+    parts = project_parts(project, features)
+    for f in features:
+        env.pop(f'OCT_{f["name"]}', None)
+    for name, on in parts.items():
+        env[f'OCT_{name}'] = str(on)
     # They're compile flags, and make can't tell when they change: switched since this project's last
     # build (or unknown), its compiled code is made again -- its Intermediate/GCN cleared, as a whole
     # (deleting some of what's in it, the .d files say, left stale objects that crashed a game).
-    flags = ' '.join(f'{k}={env[k]}' for k in ('SDLOG', 'GECKOLOG', 'DIAG', 'GDB'))
+    # (A project with no parts set has the same flags as before parts could be: no rebuild for that.)
+    flags = ' '.join(f'{k}={env[k]}' for k in ('SDLOG', 'GECKOLOG', 'DIAG', 'GDB')) \
+        + ''.join(f' OCT_{name}={on}' for name, on in sorted(parts.items()))
+    folder = Path(project['octp']).parent
     built_with = load_state().get('build_flags', {})
     if built_with.get(project['octp']) != flags:
-        intermediate = Path(project['octp']).parent / 'Intermediate' / 'GCN'
+        intermediate = folder / 'Intermediate' / 'GCN'
         if intermediate.is_dir():
             JOBS.emit('line', text=f'Build options changed ({flags}): compiling it all again', level='info')
             shutil.rmtree(intermediate, ignore_errors=True)
+    # A project without its own code is compiled as the engine's Standalone program, in Standalone/Intermediate/GCN,
+    # which every such project shares: cleared the same way when the flags differ from its last build's, whichever
+    # project that was.
+    standalone_with = load_state().get('standalone_flags', {})
+    if not own_code(folder) and standalone_with.get(str(octave).lower()) != flags:
+        intermediate = octave / 'Standalone' / 'Intermediate' / 'GCN'
+        if intermediate.is_dir():
+            JOBS.emit('line', text=f'Standalone was last compiled with other options: compiling it again ({flags})', level='info')
+            shutil.rmtree(intermediate, ignore_errors=True)
+    if parts:
+        variant = parts_variant(features, parts)
+        JOBS.emit('line', text='Engine parts: ' + ', '.join(f'{n.lower()} {"in" if on else "out"}' for n, on in parts.items())
+                  + f' (the engine library in Engine/Build/GCN{variant})', level='info')
     JOBS.emit('line', text=f'Using toolchain: {toolchain_label(dkp)} ({dkp})', level='info')
     JOBS.emit('line', text=f'Building project: {project["title"]}', level='info')
     engine_warning()
@@ -1053,6 +1150,19 @@ def build(project, options):
         return False
     if not run_build_py(project):
         return False
+    # A project with its own code links the engine library its makefile names (Build/GCN<variant>) but doesn't make
+    # it, as Standalone does: for parts other than the defaults, the engine's own makefile brings that library up to
+    # date first (the whole engine compiled the first time, in its own folder; after that only what changed).
+    if parts and own_code(folder):
+        JOBS.emit('progress', step='the engine library for these parts')
+        JOBS.emit('line', text=f'Engine library for these parts (Engine/Build/GCN{parts_variant(features, parts)}): '
+                               'compiled the first time, a few minutes', level='info')
+        engine = (octave / 'Engine').as_posix()
+        make = shutil.which('make', path=env['PATH']) or 'make'        # (the toolchain's: Windows looks in ours otherwise)
+        if not run_logged([make, '--no-print-directory', '-C', engine, '-f', f'{engine}/Makefile_GCN',
+                           f'-j{min(os.cpu_count() or 2, 12)}'], octave, env):
+            JOBS.emit('line', text='The engine library for these parts failed to build: the lines above say why.', level='error')
+            return False
     JOBS.emit('progress', step='packaging the assets')
     start = time.time()
     try:
@@ -1065,6 +1175,8 @@ def build(project, options):
         JOBS.emit('line', text='Build failed: no disc image was made (the lines above say why).', level='error')
         return False
     save_state(build_flags={**load_state().get('build_flags', {}), project['octp']: flags})
+    if not own_code(folder):
+        save_state(standalone_flags={**load_state().get('standalone_flags', {}), str(octave).lower(): flags})
     JOBS.emit('line', text='Build successful!', level='success')
     if env['GDB']:
         JOBS.emit('line', text='A Debug (GDB) build: on the console it waits at its start, the screen black, for GDB '
@@ -1611,6 +1723,8 @@ def state_payload():
         'ide': st.get('ide', 'auto'),
         'ides': list(find_ides()),
         'vs_toolset': st.get('vs_toolset', 'auto'),
+        'engine_features': engine_features(octave),
+        'engine_parts': st.get('engine_parts', {}),
         'app_update': {'latest': app_latest(), 'git': (APP_ROOT / '.git').exists()},
         'build_env': build_env(),
         'gecko': usb_gecko(),
@@ -1743,6 +1857,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({'ok': True})
         if action == 'gdb' and project:
             return self.json(start_gdb(project))
+        if action == 'engine_part' and project and project.get('octp'):
+            # one of the engine's parts in or out for this project: kept only where it isn't the engine's default
+            feature = next((f for f in engine_features() or [] if f['name'] == body.get('name')), None)
+            if not feature:
+                return self.json({'ok': False, 'message': "This engine has no such part."})
+            every = load_state().get('engine_parts', {})
+            chosen = dict(every.get(project['octp']) or {})
+            on = 1 if body.get('on') else 0
+            if on == feature['default']:
+                chosen.pop(feature['name'], None)
+            else:
+                chosen[feature['name']] = on
+            if chosen:
+                every[project['octp']] = chosen
+            else:
+                every.pop(project['octp'], None)
+            save_state(engine_parts=every)
+            return self.json({'ok': True, 'parts': chosen})
         if action == 'rename' and project:
             names = load_state().get('names', {})
             title = ' '.join(str(body.get('title', '')).split())[:120]    # (one line, trimmed)

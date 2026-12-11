@@ -62,6 +62,11 @@ opens in an Edge window instead.
     VS Code or Visual Studio, set up with Octave's headers and API.
 - **Engine page:** Octave-libogc's version against its newest release (Update), what's built and what's stale,
   and building it with its own builder; Open editor.
+- **Engine parts, per project:** the Build page lists the engine's parts (read from its `Engine/OctFeatures.mk`, each
+  with what it is and whether it's in by default), a tick box each. A part set other than its default is kept for that
+  project and passed to its builds (`OCT_<NAME>=0/1`); a change compiles the game again. The parts off by default
+  (navigation, network, video, splines, instancing, 3D text, console, stats) save about 1 MB of the GameCube's memory.
+  The engine library for another set is built once, in a folder of its own beside the default one.
 - **Memory card info:** Generate makes it for a game that saves (Octave applies Scripts/SaveInfo.lua at startup);
   animated icons from several pictures, a GIF or a strip.
 
