@@ -48,6 +48,14 @@ opens in an Edge window instead.
 - **Games play inside the app:** Run in Dolphin puts the game on the Run page (Stop, Pop out).
 - **Debug, on real hardware through a USB Gecko:** a live console (what the game sends, and a line to send
   it) and **Start GDB**: breakpoints, stepping and crashes caught on the console, in GDB.
+- **The Gecko log from Dolphin too:** with no USB Gecko plugged in (or Dolphin chosen beside Connect), the console
+  reads a game running in Dolphin, built with Gecko log output: Dolphin's emulated Gecko (slot B in DolphinWorks'
+  profiles) serves the log on TCP port 55020, or the next free one up to 55023. It reconnects when Dolphin starts the
+  game again, drops a link silent for 20 s, and saves each run to `logs\gecko-dolphin-<date>-<time>.txt` in the
+  DolphinWorks folder, each line time-stamped, with a link to it under the console. Dolphin serves one reader at a
+  time, so DolphinWorks connects only while the console is listening (from opening the Debug page until Disconnect)
+  and leaves the port to any other program reading it. A game project's own `Tools/gecko_dolphin_log.py`, which
+  did this by hand, isn't needed any more.
 - **Disc images on their own** (homebrew, tests) are listed too, to run in Dolphin or put on an SD card.
 - **What the disc says, editable:** the game ID and name, the banner Swiss and Dolphin show (its picture,
   title, maker and description), and the memory card's icon, banner, title and description. Click one to

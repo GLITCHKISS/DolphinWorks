@@ -11,3 +11,4 @@ tests/*/*.dol
 tests/*/*.elf
 tests/*/*.elf.map
 tests/*/*.iso
+logs/

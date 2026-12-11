@@ -521,7 +521,9 @@ function logLine(e) {
 
 // --- the USB Gecko console (Debug page) ----------------------------------------------------------
 
-let gecko = { connected: false, port: null, rx: 0, tx: 0, error: null };
+let gecko = { connected: false, port: null, rx: 0, tx: 0, error: null, dolphin: {} };
+// listening at all: a USB Gecko connected, or waiting for (or connected to) Dolphin's
+const geckoOn = () => gecko.connected || !!(gecko.dolphin && gecko.dolphin.listening);
 let geckoLeftOff = false;                            // disconnected by hand: no connecting by itself again
 
 function geckoLine(e) {
@@ -538,13 +540,23 @@ function geckoLine(e) {
 function geckoStatus(s) {
   if (s) gecko = { ...gecko, ...s };
   const kb = (n) => n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
-  $('#gcDot').className = 'dot' + (gecko.connected ? '' : ' off');
+  const d = gecko.dolphin || {};
+  const source = (state && state.gecko_source) || 'auto';
+  $('#gcSource').value = source;
+  $('#gcDot').className = 'dot' + (gecko.connected || d.connected ? '' : d.listening ? ' busy' : ' off');
   $('#gcStatus').textContent = gecko.connected ? `Connected on ${gecko.port}`
-    : gecko.error || (state && state.gecko ? `Not connected (the Gecko is on ${state.gecko})` : 'No USB Gecko plugged in');
-  $('#gcCounts').textContent = gecko.connected ? `received ${kb(gecko.rx)} · sent ${kb(gecko.tx)}` : '';
-  $('#gcConnect').textContent = gecko.connected ? 'Disconnect' : 'Connect';
-  $('#gcConnect').disabled = !gecko.connected && !(state && state.gecko);
-  $('#gcInput').disabled = !gecko.connected;
+    : d.listening ? (d.note || 'Listening for Dolphin')
+    : gecko.error || (state && state.gecko ? `Not connected (the Gecko is on ${state.gecko})`
+      : source === 'usb' ? 'No USB Gecko plugged in' : 'Not listening (Connect: Dolphin\'s Gecko, no USB Gecko plugged in)');
+  const counts = gecko.connected ? gecko : d.connected || d.rx ? d : null;
+  $('#gcCounts').textContent = counts ? `received ${kb(counts.rx)} · sent ${kb(counts.tx)}` : '';
+  $('#gcConnect').textContent = geckoOn() ? 'Disconnect' : 'Connect';
+  $('#gcConnect').disabled = !geckoOn() && source === 'usb' && !(state && state.gecko);
+  $('#gcInput').disabled = !gecko.connected && !d.connected;
+  // Dolphin's latest session, saved to a file: a link opens it
+  $('#gcFile').hidden = !d.file;
+  if (d.file) $('#gcFile').innerHTML = `Dolphin log saved: <a class="link" id="gcFileOpen" title="${esc(d.file)}">${esc(fileName(d.file))}</a>
+    <a class="link" id="gcFileShow">Show in folder</a>`;
   if (state && state.gecko) $('#gdbHow').textContent = `powerpc-eabi-gdb.exe game.elf\n(gdb) target remote \\\\.\\${state.gecko}`;
   // Start GDB: for the selected project's .elf, with a Gecko plugged in
   const p = state && project();
@@ -554,19 +566,35 @@ function geckoStatus(s) {
     : !state.gecko ? 'Plug in the USB Gecko.' : `For ${p.title}: ${p.elf.split(/[\\/]/).pop()}`;
 }
 
-// opening the Debug page connects, if a Gecko is plugged in and it wasn't disconnected by hand
+// opening the Debug page starts listening, unless it was disconnected by hand: the USB Gecko if one is plugged in
+// (Automatic), else Dolphin's. Dolphin serves one reader at a time, so only from here, never at start.
 function geckoAuto() {
-  if ($('#page-debug').classList.contains('active') && !gecko.connected && !geckoLeftOff && state && state.gecko)
+  const source = (state && state.gecko_source) || 'auto';
+  if ($('#page-debug').classList.contains('active') && !geckoOn() && !geckoLeftOff && state && (state.gecko || source !== 'usb'))
     api('/api/gecko_connect', {}).then((r) => { geckoStatus(r); if (!r.ok) toast(r.message); });
 }
 
 function bindGecko() {
   $('#gcConnect').onclick = async () => {
-    const r = await api(gecko.connected ? '/api/gecko_disconnect' : '/api/gecko_connect', {});
-    geckoLeftOff = gecko.connected;
+    const was = geckoOn();
+    const r = await api(was ? '/api/gecko_disconnect' : '/api/gecko_connect', {});
+    geckoLeftOff = was;
     geckoStatus(r);
     if (!r.ok && r.message) toast(r.message);
   };
+  // where it listens: Automatic (the USB Gecko if plugged in, else Dolphin), the USB Gecko, or Dolphin
+  $('#gcSource').onchange = async (e) => {
+    state.gecko_source = e.target.value;
+    await api('/api/settings', { gecko_source: state.gecko_source });
+    if (geckoOn()) geckoStatus(await api('/api/gecko_connect', { source: state.gecko_source }));   // (switched over)
+    else geckoStatus();
+  };
+  $('#gcFile').addEventListener('click', async (e) => {
+    const open = e.target.closest('#gcFileOpen'), show = e.target.closest('#gcFileShow');
+    if (!open && !show) return;
+    const r = await api('/api/gecko_log_open', { reveal: !!show });
+    if (!r.ok) toast(r.message || 'Not there.');
+  });
   $('#gcForm').onsubmit = async (e) => {
     e.preventDefault();
     const text = $('#gcInput').value;
@@ -624,7 +652,7 @@ function bindGecko() {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
   // the counts, while connected (they change with every line)
-  setInterval(() => { if (gecko.connected && $('#page-debug').classList.contains('active')) api('/api/state').then((s) => geckoStatus(s.gecko_console)); }, 2000);
+  setInterval(() => { if (geckoOn() && $('#page-debug').classList.contains('active')) api('/api/state').then((s) => geckoStatus(s.gecko_console)); }, 2000);
 }
 
 function listen() {

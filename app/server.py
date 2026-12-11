@@ -884,7 +884,8 @@ class GeckoConsole:
         self.k32.CreateFileW.restype = ctypes.c_void_p
 
     def status(self):
-        return {'connected': self.handle is not None, 'port': self.port, 'rx': self.rx, 'tx': self.tx, 'error': self.error}
+        return {'connected': self.handle is not None, 'port': self.port, 'rx': self.rx, 'tx': self.tx, 'error': self.error,
+                'dolphin': DOLPHIN_GECKO.status()}       # (Dolphin's Gecko, over TCP: the same console)
 
     def _line(self, text, source):
         event = {'text': text, 'source': source}             # source: 'cube' (the GameCube), 'pc' (sent), 'info'
@@ -950,6 +951,241 @@ class GeckoConsole:
 
 
 GECKO = GeckoConsole()
+
+
+# --- Dolphin's Gecko: the same console, from a game running in Dolphin ---------------------------------
+# Dolphin emulates a USB Gecko (DolphinWorks' profiles put one in slot B) and serves what the game sends on TCP:
+# 127.0.0.1 port 55020, or the next free one up to 55023 if one is held (another Dolphin). It keeps the log until a
+# client connects, and serves one client at a time: a second one is let in but hears nothing until the first leaves.
+# So DolphinWorks connects only while the console is listening, and never to a port another program is reading
+# (Tools/gecko_dolphin_log.py in a game's project, say); if one turns up while DolphinWorks has it, it lets go.
+
+DOLPHIN_PORTS = (55020, 55021, 55022, 55023)
+DOLPHIN_SILENCE = 20.0                             # s without a byte: the link taken as dead, and made again
+LOGS = HERE.parent / 'logs'                        # (each session's log, a file: in the DolphinWorks folder)
+
+
+def tcp_table():
+    """This PC's IPv4 TCP sockets, with the program each is in: [(state, local port, remote port, pid)]. State 2 is
+    listening, 5 connected (Windows' GetExtendedTcpTable, TCP_TABLE_OWNER_PID_ALL)."""
+    iphlpapi = ctypes.windll.iphlpapi
+    size = ctypes.c_ulong(0)
+    for _ in range(4):                                       # (the table can grow between asking its size and reading it)
+        buf = ctypes.create_string_buffer(max(size.value, 4))
+        result = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False, 2, 5, 0)   # AF_INET, OWNER_PID_ALL
+        if result == 0:
+            break
+        if result != 122:                                    # ERROR_INSUFFICIENT_BUFFER: again, bigger
+            return []
+    else:
+        return []
+    rows = []
+    for i in range(int.from_bytes(buf.raw[:4], 'little')):
+        state, _, lport, _, rport, pid = (int.from_bytes(buf.raw[4 + i * 24 + k * 4:8 + i * 24 + k * 4], 'little') for k in range(6))
+        rows.append((state, socket.ntohs(lport & 0xFFFF), socket.ntohs(rport & 0xFFFF), pid))
+    return rows
+
+
+def program_name(pid):
+    """A running program's file name (python.exe), by its process id; else 'pid N'."""
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    handle = k32.OpenProcess(0x1000, False, pid)             # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return f'pid {pid}'
+    try:
+        name, size = ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024)
+        if k32.QueryFullProcessImageNameW(ctypes.c_void_p(handle), 0, name, ctypes.byref(size)):
+            return f'{Path(name.value).name} (pid {pid})'
+        return f'pid {pid}'
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(handle))
+
+
+class DolphinGecko:
+    """Dolphin's Gecko port <-> the console: while listening, a thread waits for Dolphin's port, reads the game's log
+    into the console (as the USB Gecko's lines are), and writes each session -- a run of the game, until Dolphin
+    closes the link -- to logs/gecko-dolphin-<date>-<time>.txt, each line with the time it came."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.wanted, self.sock, self.port, self.note = False, None, None, None
+        self.rx = self.tx = 0
+        self.session, self.file = None, None                 # (the session's file: made at its first line)
+
+    def status(self):
+        return {'listening': self.wanted, 'connected': self.sock is not None, 'port': self.port, 'rx': self.rx,
+                'tx': self.tx, 'note': self.note, 'file': str(self.file) if self.file else None}
+
+    def _changed(self, note=None):
+        self.note = note
+        JOBS.emit('gecko_status', **GECKO.status())
+
+    def start(self):
+        with self.lock:
+            if self.wanted:
+                return
+            self.wanted, self.rx, self.tx = True, 0, 0
+        GECKO._line(f"Listening for Dolphin's Gecko (TCP {DOLPHIN_PORTS[0]}-{DOLPHIN_PORTS[-1]}): run a game built with "
+                    'Gecko log output', 'info')
+        threading.Thread(target=self._run, daemon=True).start()
+        self._changed('Waiting for Dolphin')
+
+    def stop(self, reason=None):
+        with self.lock:
+            if not self.wanted:
+                return
+            self.wanted = False
+            sock, self.sock, self.port = self.sock, None, None
+        if sock:
+            try:
+                sock.close()                                 # (the thread's read ends with it)
+            except OSError:
+                pass
+        GECKO._line(reason or "Stopped listening for Dolphin's Gecko", 'info')
+        self._changed()
+
+    def send(self, text):
+        sock = self.sock
+        if sock is None:
+            return False
+        data = (text.rstrip('\r\n') + '\n').encode('latin-1', 'replace')
+        try:
+            sock.sendall(data)
+        except OSError:
+            return False
+        self.tx += len(data)
+        GECKO._line(text.rstrip('\r\n'), 'pc')
+        return True
+
+    def _find(self):
+        """(port, Dolphin's pid, None) of a Dolphin Gecko port no other program is reading; else (None, None, why)."""
+        rows = tcp_table()
+        listening = {lport: pid for state, lport, _, pid in rows if state == 2 and lport in DOLPHIN_PORTS}
+        why = f'Waiting for Dolphin (ports {DOLPHIN_PORTS[0]}-{DOLPHIN_PORTS[-1]})'
+        for port in sorted(listening):
+            other = self._reader(rows, port, listening[port])
+            if other:
+                why = f"{program_name(other)} is reading Dolphin's Gecko log on port {port}: left to it"
+                continue
+            return port, listening[port], None
+        return None, None, why
+
+    @staticmethod
+    def _reader(rows, port, dolphin):
+        """Another program connected to Dolphin's port (its pid), or None."""
+        return next((pid for state, _, rport, pid in rows
+                     if state == 5 and rport == port and pid not in (os.getpid(), dolphin, 0)), None)
+
+    def _run(self):
+        while self.wanted:
+            port, dolphin, why = self._find()
+            if port is None:
+                self._end_session()                          # (Dolphin's port gone: that run of the game is over)
+                if why != self.note:
+                    self._changed(why)
+                time.sleep(1)
+                continue
+            if self.session and (self.session['port'], self.session['pid']) != (port, dolphin):
+                self._end_session()
+            try:
+                sock = socket.create_connection(('127.0.0.1', port), timeout=2)
+            except OSError:
+                time.sleep(1)
+                continue
+            sock.settimeout(1.0)
+            with self.lock:
+                if not self.wanted:
+                    sock.close()
+                    break
+                self.sock, self.port = sock, port
+            if not self.session:
+                self.session = {'port': port, 'pid': dolphin, 'lines': 0, 'out': None, 'quiet': False}
+                GECKO._line(f"Connected to Dolphin's Gecko on port {port}", 'info')
+            self._changed(f'Connected to Dolphin on port {port}' + ('; nothing from the game yet (built with Gecko log '
+                                                                   'output?)' if self.session['quiet'] else ''))
+            self._read(sock, port, dolphin)
+            with self.lock:
+                if self.sock is sock:
+                    self.sock, self.port = None, None
+            try:
+                sock.close()
+            except OSError:
+                pass
+            self._changed(self.note)
+            time.sleep(0.5)
+        self._end_session()
+        self.port = None
+
+    def _read(self, sock, port, dolphin):
+        pending, heard, checked, got = b'', time.time(), time.time(), False
+        while self.wanted and self.sock is sock:
+            try:
+                data = sock.recv(4096)
+            except socket.timeout:
+                data = None
+            except OSError:
+                data = b''
+            now = time.time()
+            if data == b'':                                  # Dolphin closed it: the emulation stopped, or Dolphin closed
+                if self.sock is sock:
+                    self._end_session('Dolphin closed the connection (emulation stopped or Dolphin closed)')
+                return
+            if data is None and now - heard > DOLPHIN_SILENCE:
+                # (said in the console only once something came: a game without the log would say it every 20 s)
+                if self.session and not self.session['lines']:
+                    self.session['quiet'] = True
+                if got:
+                    GECKO._line(f'Nothing from Dolphin for {DOLPHIN_SILENCE:.0f} s: connecting again', 'info')
+                return
+            if now - checked > 2:                            # (another reader turned up: it's let have the port)
+                checked = now
+                other = self._reader(tcp_table(), port, dolphin)
+                if other:
+                    self.note = f"{program_name(other)} is reading Dolphin's Gecko log on port {port}: left to it"
+                    self._end_session(f"Let go of Dolphin's Gecko: {program_name(other)} is reading it")
+                    return
+            if not data:
+                continue
+            heard, got = now, True
+            self.rx += len(data)
+            pending += data
+            while b'\n' in pending:
+                line, pending = pending.split(b'\n', 1)
+                self._log(line.decode('latin-1').rstrip('\r'))
+            if len(pending) > 8192:                          # (a very long line with no end: shown anyway)
+                self._log(pending.decode('latin-1'))
+                pending = b''
+
+    def _log(self, text):
+        session = self.session
+        if session is None:
+            return
+        if session['out'] is None:                           # (the session's file: made at its first line)
+            LOGS.mkdir(parents=True, exist_ok=True)
+            self.file = LOGS / time.strftime('gecko-dolphin-%Y-%m-%d-%H-%M-%S.txt')
+            session['out'] = open(self.file, 'w', encoding='utf-8', newline='\n')
+            session['out'].write(f'-- {time.strftime("%Y-%m-%d %H:%M:%S")} Dolphin Gecko log (port {session["port"]})\n')
+            JOBS.emit('gecko_status', **GECKO.status())
+        session['out'].write(f'{time.strftime("%H:%M:%S")} {text}\n')
+        session['out'].flush()
+        session['lines'] += 1
+        GECKO._line(text, 'cube')
+
+    def _end_session(self, why=None):
+        session, self.session = self.session, None
+        if not session:
+            return
+        if session['out']:
+            session['out'].write(f'-- {time.strftime("%Y-%m-%d %H:%M:%S")} {why or "Stopped listening"}\n')
+            session['out'].close()
+            GECKO._line(f'{why + ". " if why else ""}Saved {session["lines"]} lines: {self.file}', 'info')
+        elif why:
+            GECKO._line(why, 'info')
+        JOBS.emit('gecko_status', **GECKO.status())
+
+
+DOLPHIN_GECKO = DolphinGecko()
 
 
 def find_gdb():
@@ -1802,6 +2038,7 @@ def state_payload():
         'sd_card': st.get('sd_card'),
         'busy': JOBS.busy,
         'gecko_console': GECKO.status(),
+        'gecko_source': st.get('gecko_source', 'auto'),
     }
 
 
@@ -1924,7 +2161,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == 'settings':
             save_state(**{k: v for k, v in body.items() if k in
                           ('toolchain', 'dolphin', 'profile', 'build_type', 'sd_log', 'gecko_log', 'sd_card', 'selected', 'ide',
-                           'vs_toolset')})
+                           'vs_toolset', 'gecko_source')})
             return self.json({'ok': True})
         if action == 'gdb' and project:
             return self.json(start_gdb(project))
@@ -2017,14 +2254,32 @@ class Handler(BaseHTTPRequestHandler):
                 launch(['explorer', str(octave)])
             return self.json({'ok': bool(octave)})
         if action == 'gecko_connect':
+            # the console's source: a USB Gecko, or Dolphin's (over TCP); Automatic, the USB Gecko when one is plugged in
+            source = body.get('source') or load_state().get('gecko_source', 'auto')
+            if source == 'dolphin' or (source != 'usb' and not usb_gecko()):
+                GECKO.disconnect()
+                DOLPHIN_GECKO.start()
+                return self.json({'ok': True, 'message': "Listening for Dolphin's Gecko", **GECKO.status()})
+            DOLPHIN_GECKO.stop()
             ok, message = GECKO.connect()
             return self.json({'ok': ok, 'message': message, **GECKO.status()})
         if action == 'gecko_disconnect':
             GECKO.disconnect()
+            DOLPHIN_GECKO.stop()
             return self.json({'ok': True, **GECKO.status()})
         if action == 'gecko_send':
-            ok = GECKO.send(str(body.get('text', '')))
-            return self.json({'ok': ok, 'message': None if ok else 'Not connected to the USB Gecko.', **GECKO.status()})
+            ok = GECKO.send(str(body.get('text', ''))) if GECKO.handle is not None else DOLPHIN_GECKO.send(str(body.get('text', '')))
+            return self.json({'ok': ok, 'message': None if ok else 'Not connected to the USB Gecko or Dolphin.', **GECKO.status()})
+        if action == 'gecko_log_open':
+            # the Dolphin session's log file: opened (its program for .txt), or shown in Explorer
+            path = DOLPHIN_GECKO.file
+            if not path or not Path(path).exists():
+                return self.json({'ok': False, 'message': 'No log saved yet.'})
+            if body.get('reveal'):
+                launch(['explorer', '/select,', str(path)])
+            else:
+                os.startfile(str(path))
+            return self.json({'ok': True})
         if action in ('save_file', 'add_files', 'asset_settings', 'new_script', 'new_folder', 'move_file', 'rename_file',
                       'delete_file', 'reveal_file') and project:
             try:

@@ -129,11 +129,15 @@
             <span class="dot off" id="gcDot"></span><span id="gcStatus" class="muted"></span>
             <span class="grow"></span>
             <span class="muted" id="gcCounts"></span>
+            <select id="gcSource" class="gc-source" title="Where the console listens: a USB Gecko, or a game running in Dolphin (its emulated Gecko, over TCP)">
+              <option value="auto">Automatic</option><option value="usb">USB Gecko</option><option value="dolphin">Dolphin</option></select>
             <button class="btn small" id="gcConnect">Connect</button>
             <button class="btn small" id="gcSave" title="Save the console to a text file">⤓ Save</button>
             <button class="btn small" id="gcClear">⊘ Clear</button>
           </div>
           <div class="log gecko-log" id="gcLog"></div>
+          <!-- Dolphin's sessions, each saved to a file: the latest -->
+          <div class="gc-file muted" id="gcFile" hidden></div>
           <form class="console-send" id="gcForm">
             <input id="gcInput" placeholder="Send a line to the GameCube..." autocomplete="off" spellcheck="false">
             <button class="btn primary" type="submit">Send</button>
@@ -149,7 +153,9 @@
           <pre class="code" id="gdbHow">powerpc-eabi-gdb.exe game.elf
 (gdb) target remote \\.\COM3</pre>
           <div id="geckoBig"></div>
-          <p class="muted">The USB Gecko goes in memory card slot A. In Dolphin, DolphinWorks' profiles emulate one in slot B.</p>
+          <p class="muted">The USB Gecko goes in memory card slot A. In Dolphin, DolphinWorks' profiles emulate one in slot B:
+            with no USB Gecko plugged in (or Dolphin chosen), the console reads the game's log from Dolphin, and saves each
+            run to DolphinWorks' <code>logs</code> folder.</p>
           <details class="gdb-more">
           <summary>Commands</summary>
           <dl class="gdb-cmds">

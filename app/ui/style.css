@@ -397,6 +397,11 @@ a.fix { color: #8fb5ff; }
 @container (max-width: 620px) { .console-head #gcCounts { display: none; } }   /* (narrow: the counts go first) */
 @container (max-width: 470px) { .console-head h2 { display: none; } }
 .console-head .grow { flex: 1; }
+.console-head .gc-source { width: auto; padding: 3px 6px; font-size: 13px; }
+/* Dolphin's latest session, saved: its file */
+.gc-file { font-size: 12.5px; }
+.gc-file .link { color: #6fa3f7; cursor: pointer; margin-left: 6px; }
+.gc-file .link:hover { text-decoration: underline; }
 .gecko-log { background: #0c1015; border: 1px solid var(--line); border-radius: 6px; min-height: 0; }
 .gecko-log .cube { color: #d7e3f4; }                 /* what the GameCube sent */
 .gecko-log .pc { color: #8fb5ff; }                   /* what we sent it */
