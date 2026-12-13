@@ -206,8 +206,15 @@ input[type=text]:focus, input[type=number]:focus, input:not([type]):focus { bord
 .pmeta { color: var(--muted); font-size: 12.5px; }
 
 .detail { padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
-.banner { flex: none; height: 156px; border-radius: 8px; border: 1px solid var(--line2);
+.banner { flex: none; height: 156px; border-radius: 8px; border: 1px solid var(--line2); width: 100%; padding: 0;
+  position: relative; cursor: pointer; font: inherit; color: var(--dim);
   background: var(--art, none) center/contain no-repeat, linear-gradient(180deg, #101318, #0b0e13); }
+.banner:hover { border-color: var(--blue2); }
+.banner.none i { font-style: normal; font-size: 13px; opacity: .7; }
+.banner span { position: absolute; right: 8px; bottom: 8px; padding: 3px 8px; border-radius: 5px; font-size: 12px;
+  background: rgba(0, 0, 0, .6); color: var(--text, #e6e9ef); opacity: 0; transition: opacity .15s; }
+.banner span:empty { display: none; }
+.banner:hover span { opacity: 1; }
 .dtitle { display: flex; align-items: flex-start; gap: 10px; }
 .dtitle h2 { margin: 0; font-size: 24px; font-weight: 600; }
 #ptitle { cursor: text; border-radius: 4px; outline: none; }

@@ -76,7 +76,9 @@ function renderDetail() {
   }
   const busy = !!state.busy;
   $('#detail').innerHTML = `
-    <div class="banner" style="${p.banner ? `--art:url('${image(p, 'banner')}')` : ''}"></div>
+    <button class="banner${p.banner ? '' : ' none'}" data-banner style="${p.banner ? `--art:url('${image(p, 'banner')}')` : ''}"
+      title="${p.banner ? 'Click to choose another banner picture' : 'Click to choose a banner picture for this project'} (its banner.png: shown here only)">
+      ${p.banner ? '' : '<i>Click to add a banner</i>'}<span>${p.banner ? 'Replace…' : ''}</span></button>
     <div class="dtitle"><div><h2 id="ptitle" title="Click to rename (here in DolphinWorks only)">${esc(p.title)}<span class="rename" aria-hidden="true">✎</span></h2><div class="path">${esc(p.root)}</div></div>
       <button class="btn" data-act="folder">${ICONS.folder} Open Folder</button></div>
     <div class="tags"><span class="tag">GameCube</span><span class="tag">ISO</span><span class="tag">${esc(p.engine)}</span></div>
@@ -264,7 +266,29 @@ async function replacePicture(which, files) {
              : r.message || 'That did not work.');
 }
 
+// The art up top: a picture of the user's own at its full size (2048 px wide at most), as a PNG, the project's banner.png
+async function replaceBanner(file) {
+  const p = project();
+  let img;
+  try { img = await loadImage(file); } catch (e) { return toast('That picture could not be read.'); }
+  const k = Math.min(1, 2048 / img.width);
+  const canvas = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+  const g = canvas.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const r = await api('/api/banner', { id: p.id, data: canvas.toDataURL('image/png').split(',')[1] });
+  artV++;
+  await refresh();
+  toast(r.ok ? `Banner set: ${canvas.width}x${canvas.height}.` : r.message || 'That did not work.');
+}
+
 function bindDiscCards() {
+  const bannerChooser = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', hidden: true });
+  document.body.append(bannerChooser);
+  bannerChooser.onchange = () => { if (bannerChooser.files.length) replaceBanner(bannerChooser.files[0]); bannerChooser.value = ''; };
+  $('#detail').addEventListener('click', (e) => {
+    if (e.target.closest('[data-banner]')) bannerChooser.click();
+  });
   const chooser = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', hidden: true });
   document.body.append(chooser);
   chooser.onchange = () => { if (chooser.files.length) replacePicture(chooser.dataset.which, chooser.files); chooser.value = ''; };

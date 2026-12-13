@@ -231,8 +231,11 @@ def repo_root(octp):
 
 
 def find_art(root):
-    """(banner, screenshot) paths for a project, from its README's first image and its docs."""
+    """(banner, screenshot) paths for a project: its own banner.png (the one chosen on its page, the art up top) first,
+    else its README's first image or one of its docs'; the screenshot, the README's next image."""
     banner = screenshot = None
+    if (root / 'banner.png').exists():
+        banner = root / 'banner.png'
     readme = root / 'README.md'
     if readme.exists():
         for m in re.finditer(r'!\[[^\]]*\]\(([^)\s]+)\)|<img[^>]*src="([^"]+)"', readme.read_text(errors='replace')):
@@ -2205,6 +2208,24 @@ class Handler(BaseHTTPRequestHandler):
             JOBS.emit('line', text=f'Made {made}: the memory card info, applied by Octave at startup', level='info')
             PROJECTS = scan_projects()
             return self.json({'ok': True})
+        if action == 'banner' and project:
+            # A picture of the user's own for the art up top, at its full size (the page sends it as a PNG, 2048 px
+            # wide at most): banner.png in the project's folder -- beside the disc image, for one on its own -- which
+            # the art up top takes first. Only DolphinWorks shows it: the disc's own banner is the 96x32 one below.
+            try:
+                data = base64.b64decode(body.get('data') or '', validate=True)
+            except (ValueError, TypeError):
+                data = b''
+            if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data) > 32 * 2**20:
+                return self.json({'ok': False, 'message': 'That picture could not be read (a PNG up to 32 MB).'})
+            dest = Path(project['root']) / 'banner.png'
+            try:
+                dest.write_bytes(data)
+            except OSError as e:
+                return self.json({'ok': False, 'message': f'Could not save {dest}: {e}'})
+            JOBS.emit('line', text=f'Banner saved: {dest}', level='info')
+            PROJECTS = scan_projects()
+            return self.json({'ok': True, 'path': str(dest)})
         if action in ('disc_text', 'picture') and project:
             if JOBS.busy:
                 return self.json({'ok': False, 'message': 'Wait for the build to finish.'})
