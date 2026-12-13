@@ -60,6 +60,8 @@ opens in an Edge window instead.
 - **A banner up top, your own:** click the art at the top of a project's page to choose a picture for it, kept at
   its full size (up to 2048 px wide) as the project's `banner.png`. Only DolphinWorks shows it; the disc's own
   banner is the 96x32 one below.
+- **Hide user paths** (Settings → Privacy): your user folder shown as `C:\Users\Default` everywhere on screen, for
+  screenshots and streams. Only what's shown changes; builds and settings use the real paths.
 - **What the disc says, editable:** the game ID and name, the banner Swiss and Dolphin show (its picture,
   title, maker and description), and the memory card's icon, banner, title and description. Click one to
   change it, or a picture to replace it. Edits go into the disc image, and into an Octave project's own files

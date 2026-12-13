@@ -29,6 +29,37 @@ function toast(text) {
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Settings → Hide user paths: on screen, a user folder's name shown as Default -- C:\Users\Default\..., /c/Users/Default/...,
+// /home/Default/... -- in the text and tooltips as they're drawn (the build log, the Debug console, the project's path,
+// toasts: all of it), never in what forms send back (their values stay real, so builds and settings are untouched).
+// Turned off, what's drawn after shows the real paths again (lines already in the logs stay as they were shown).
+const USER_DIR = /((?:[A-Za-z]:)?[\\/]Users[\\/]|\/home\/)(?!(?:Default|Public)(?=[\\/\s"'<>:]|$))[^\\/\s"'<>:|*?]+/gi;
+const maskPath = (s) => s.replace(USER_DIR, '$1Default');
+function maskPaths(node) {
+  if (!state || !state.hide_paths || !node) return;
+  const skip = (n) => n.parentElement && n.parentElement.closest('textarea, script, style, .CodeMirror');
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (!skip(node)) { const m = maskPath(node.nodeValue); if (m !== node.nodeValue) node.nodeValue = m; }
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+    if (!skip(t)) { const m = maskPath(t.nodeValue); if (m !== t.nodeValue) t.nodeValue = m; }
+  }
+  for (const el of [node, ...node.querySelectorAll('[title]')]) {
+    const title = el.getAttribute && el.getAttribute('title');
+    if (title) { const m = maskPath(title); if (m !== title) el.setAttribute('title', m); }
+  }
+}
+new MutationObserver((changes) => {
+  if (!state || !state.hide_paths) return;
+  for (const c of changes) {
+    if (c.type === 'childList') c.addedNodes.forEach(maskPaths);
+    else maskPaths(c.target);                       // (characterData: a text changed; attributes: a tooltip)
+  }
+}).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['title'] });
 const project = () => state && state.projects.find((p) => p.id === selected);
 let artV = 0;                                      // (bumped by an edit: the pictures again)
 const image = (p, kind, extra = '') => `/api/image?id=${p.id}&kind=${kind}${extra}&v=${encodeURIComponent(p.last_build || '')}.${artV}`;
@@ -433,6 +464,8 @@ function renderPages() {
       <option value="auto" ${state.ide === 'auto' ? 'selected' : ''}>Automatic (${esc(['VS Code', 'Cursor', 'Visual Studio'].find((n) => (state.ides || []).includes(n)) || 'none found')})</option>
       ${['Cursor', 'VS Code', 'Visual Studio'].map((n) => `<option value="${n}" ${state.ide === n ? 'selected' : ''} ${(state.ides || []).includes(n) ? '' : 'disabled'}>${n}${(state.ides || []).includes(n) ? '' : ' (not installed)'}</option>`).join('')}
       </select><div class="purpose">What the Content page's Open in IDE opens (Cursor and VS Code get Octave's Lua API too)</div></td></tr>
+    <tr><th>Privacy</th><td><label class="check"><input type="checkbox" id="hidePaths" ${state.hide_paths ? 'checked' : ''}> Hide user paths</label>
+      <div class="purpose">Your user folder shown as C:\\Users\\Default on screen: for screenshots and streams. Only what's shown changes</div></td></tr>
     ${buildEnvRow()}
     ${appUpdateRow()}</table>`;
   $('#topStatus').innerHTML = [
@@ -1572,6 +1605,14 @@ function bind() {
   });
   // Settings: which code editor Open in IDE opens; which C++ toolset the Engine page builds with
   $('#settingsCard').addEventListener('change', async (e) => {
+    if (e.target.id === 'hidePaths') {
+      state.hide_paths = e.target.checked;
+      await api('/api/settings', { hide_paths: state.hide_paths });
+      render();                                       // (drawn again: masked, or the real paths back)
+      maskPaths(document.body);
+      toast(state.hide_paths ? 'User paths hidden: shown as C:\\Users\\Default' : 'User paths shown');
+      return;
+    }
     if (e.target.id === 'toolsetSelect') {
       state.vs_toolset = e.target.value;
       await api('/api/settings', { vs_toolset: state.vs_toolset });

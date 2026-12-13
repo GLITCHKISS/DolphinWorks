@@ -2028,6 +2028,7 @@ def state_payload():
         'build_type': st.get('build_type', 'Release'),
         'sd_log': st.get('sd_log', False),
         'gecko_log': st.get('gecko_log', False),
+        'hide_paths': st.get('hide_paths', False),      # (Settings: user folders shown as Default on screen)
         'ide': st.get('ide', 'auto'),
         'ides': list(find_ides()),
         'vs_toolset': st.get('vs_toolset', 'auto'),
@@ -2163,7 +2164,7 @@ class Handler(BaseHTTPRequestHandler):
         project = by_id(body.get('id'))
         if action == 'settings':
             save_state(**{k: v for k, v in body.items() if k in
-                          ('toolchain', 'dolphin', 'profile', 'build_type', 'sd_log', 'gecko_log', 'sd_card', 'selected', 'ide',
+                          ('toolchain', 'dolphin', 'profile', 'build_type', 'sd_log', 'gecko_log', 'sd_card', 'selected', 'ide', 'hide_paths',
                            'vs_toolset', 'gecko_source')})
             return self.json({'ok': True})
         if action == 'gdb' and project:
